@@ -1,52 +1,543 @@
 <!doctype html>
 <html lang="ja">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>落石記帳 救出</title>
-<style>
-body{margin:0;background:#eef4f1;color:#18312c;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main{max-width:760px;margin:auto;padding:22px 14px}h1{margin:0 0 8px;font-size:28px}.panel{margin-top:14px;padding:14px;border:1px solid #d8e0dc;border-radius:10px;background:#fff}p{margin:0;color:#65746f;font-weight:700;line-height:1.6}.warn{border-color:#efc9b8;background:#fff6f1}.warn strong{color:#9b3414}.actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}button,a.button{display:flex;align-items:center;justify-content:center;min-height:48px;padding:10px 12px;border:1px solid #d8e0dc;border-radius:8px;background:#f8fbfa;color:#18312c;font:inherit;font-weight:900;text-decoration:none}.primary{border-color:#0f7b63;background:#0f7b63;color:#fff}.site{display:grid;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid #d8e0dc}.site:first-child{border-top:0;padding-top:0}.site h2{margin:0;font-size:18px}.meta{display:flex;flex-wrap:wrap;gap:6px}.pill{padding:4px 8px;border-radius:999px;background:#e7efec;color:#65746f;font-size:12px;font-weight:900}pre{overflow:auto;max-height:160px;margin:10px 0 0;padding:10px;border-radius:8px;background:#10231f;color:#e9f3ef;font-size:12px}@media(max-width:540px){.actions{grid-template-columns:1fr}}
-</style>
-</head>
-<body>
-<main>
-<h1>落石記帳 救出</h1>
-<p>同じブラウザ・同じURL内に残っている保存データを直接読み出します。</p>
-<section class="panel warn"><p><strong>限界:</strong> iPhone側でサイトデータや履歴が削除された場合は、このページでも取り出せません。データが残っている場合の救出口です。</p></section>
-<section class="panel"><p id="summary">保存データを確認中...</p><div class="actions"><button class="primary" id="export-all" type="button">全データJSON</button><button id="export-raw" type="button">生データJSON</button><a class="button" href="./index.html">アプリへ戻る</a></div></section>
-<section class="panel" id="site-list"></section>
-<section class="panel"><p>検出した保存キー</p><pre id="raw-keys"></pre></section>
-</main>
-<script>
-const sitesIndexKey="rockfall-sites-index-v1";
-const activeSiteKey="rockfall-active-site-v1";
-const els={summary:document.querySelector("#summary"),exportAll:document.querySelector("#export-all"),exportRaw:document.querySelector("#export-raw"),siteList:document.querySelector("#site-list"),rawKeys:document.querySelector("#raw-keys")};
-function siteDataKey(id){return `rockfall-site-data-v1:${id}`}
-function readJson(key,fallback=null){try{return JSON.parse(localStorage.getItem(key)||"null")??fallback}catch{return fallback}}
-function rawRockfallStorage(){const out={};for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k&&k.startsWith("rockfall-"))out[k]=localStorage.getItem(k)}return out}
-function loadSites(){const idx=readJson(sitesIndexKey,[]);return (Array.isArray(idx)?idx:[]).map(site=>({...site,data:readJson(siteDataKey(site.id),{records:[],situationPhotos:[],map:null})}))}
-function countPhotos(site){const records=Array.isArray(site.data?.records)?site.data.records:[];const rock=records.reduce((s,r)=>s+(Array.isArray(r.photos)?r.photos.length:0),0);const situation=Array.isArray(site.data?.situationPhotos)?site.data.situationPhotos.length:0;return{rock,situation,total:rock+situation}}
-function esc(v){return String(v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c])}
-function safe(v){return String(v||"未設定").replace(/[\\/:*?"<>|]/g,"_").trim()||"未設定"}
-function downloadBlob(blob,name){const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=name;a.click();URL.revokeObjectURL(url)}
-function downloadJson(data,name){downloadBlob(new Blob([JSON.stringify(data,null,2)],{type:"application/json;charset=utf-8"}),name)}
-function sitePayload(site){return{app:"rockfall-field-log-recovery",recoveredAt:new Date().toISOString(),site:{id:site.id,name:site.name,createdAt:site.createdAt,updatedAt:site.updatedAt,records:site.data?.records||[],situationPhotos:site.data?.situationPhotos||[],map:site.data?.map||null}}}
-function allPayload(){return{app:"rockfall-field-log-recovery",recoveredAt:new Date().toISOString(),activeSiteId:localStorage.getItem(activeSiteKey)||"",sites:loadSites().map(s=>sitePayload(s).site),raw:rawRockfallStorage()}}
-function kindLabel(k){if(k==="shape")return"縦横";if(k==="depth")return"奥行";if(k==="situation")return"状況";return"全景"}
-function dataUrlToBytes(dataUrl){const b64=String(dataUrl||"").split(",")[1]||"";const bin=atob(b64);const bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);return bytes}
-function sitePhotoEntries(site){const root=safe(site.name);const entries=[];for(const record of site.data?.records||[]){for(const photo of record.photos||[]){if(!photo.dataUrl)continue;entries.push({path:`${root}/落石/No.${record.no}/${kindLabel(photo.kind)}_${photo.name||"photo.jpg"}`,bytes:dataUrlToBytes(photo.dataUrl)})}}(site.data?.situationPhotos||[]).forEach((photo,index)=>{if(!photo.dataUrl)return;const folder=safe(photo.folder||`状況写真${index+1}`);entries.push({path:`${root}/状況写真/${folder}/${photo.name||`${String(index+1).padStart(2,"0")}.jpg`}`,bytes:dataUrlToBytes(photo.dataUrl)})});return entries}
-function utf8Bytes(t){return new TextEncoder().encode(t)}
-function u16(v){return new Uint8Array([v&255,(v>>>8)&255])}
-function u32(v){return new Uint8Array([v&255,(v>>>8)&255,(v>>>16)&255,(v>>>24)&255])}
-function concatBytes(...parts){const len=parts.reduce((s,p)=>s+p.length,0);const out=new Uint8Array(len);let off=0;for(const p of parts){out.set(p,off);off+=p.length}return out}
-const crcTable=Array.from({length:256},(_,i)=>{let v=i;for(let b=0;b<8;b++)v=v&1?0xedb88320^(v>>>1):v>>>1;return v>>>0});
-function crc32(bytes){let crc=-1;for(const byte of bytes)crc=(crc>>>8)^crcTable[(crc^byte)&255];return(crc^-1)>>>0}
-function makeZip(entries){const files=[];const central=[];let offset=0;for(const e of entries){const name=utf8Bytes(e.path);const crc=crc32(e.bytes);const local=concatBytes(u32(0x04034b50),u16(20),u16(0x0800),u16(0),u16(0),u16(0),u32(crc),u32(e.bytes.length),u32(e.bytes.length),u16(name.length),u16(0),name,e.bytes);files.push(local);central.push(concatBytes(u32(0x02014b50),u16(20),u16(20),u16(0x0800),u16(0),u16(0),u16(0),u32(crc),u32(e.bytes.length),u32(e.bytes.length),u16(name.length),u16(0),u16(0),u16(0),u16(0),u32(0),u32(offset),name));offset+=local.length}const c=concatBytes(...central);const end=concatBytes(u32(0x06054b50),u16(0),u16(0),u16(entries.length),u16(entries.length),u32(c.length),u32(offset),u16(0));return new Blob([concatBytes(...files,c,end)],{type:"application/zip"})}
-function render(){const sites=loadSites();const raw=rawRockfallStorage();const photoTotal=sites.reduce((s,site)=>s+countPhotos(site).total,0);els.summary.textContent=`検出: 現場 ${sites.length}件 / 写真 ${photoTotal}枚 / 保存キー ${Object.keys(raw).length}件`;els.rawKeys.textContent=Object.keys(raw).sort().join("\n")||"rockfall保存キーは見つかりません。";els.siteList.innerHTML=sites.length?sites.map((site,i)=>{const p=countPhotos(site);const records=Array.isArray(site.data?.records)?site.data.records.length:0;return `<article class="site"><h2>${esc(site.name||`現場${i+1}`)}</h2><div class="meta"><span class="pill">記録 ${records}件</span><span class="pill">落石写真 ${p.rock}枚</span><span class="pill">状況写真 ${p.situation}枚</span></div><div class="actions"><button type="button" data-json="${i}">この現場JSON</button><button type="button" data-zip="${i}">この現場写真ZIP</button></div></article>`}).join(""):"<p>現場データが見つかりません。</p>"}
-els.exportAll.addEventListener("click",()=>downloadJson(allPayload(),`落石記帳_全データ救出_${new Date().toISOString().slice(0,10)}.json`));
-els.exportRaw.addEventListener("click",()=>downloadJson(rawRockfallStorage(),`落石記帳_localStorage生データ_${new Date().toISOString().slice(0,10)}.json`));
-els.siteList.addEventListener("click",event=>{const json=event.target.closest("[data-json]");const zip=event.target.closest("[data-zip]");const sites=loadSites();if(json){const site=sites[Number(json.dataset.json)];if(site)downloadJson(sitePayload(site),`${safe(site.name)}_救出バックアップ.json`)}if(zip){const site=sites[Number(zip.dataset.zip)];if(!site)return;const entries=sitePhotoEntries(site);if(!entries.length){alert("この現場に写真データが見つかりません。");return}try{downloadBlob(makeZip(entries),`${safe(site.name)}_救出写真.zip`)}catch{alert("写真ZIPの作成に失敗しました。まず全データJSONを出力してください。")}}});
-render();
-</script>
-</body>
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>落石記帳 救出</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #eef4f1;
+        --panel: #ffffff;
+        --text: #18312c;
+        --muted: #65746f;
+        --line: #d8e0dc;
+        --accent: #0f7b63;
+        --danger: #9b3414;
+      }
+
+      * { box-sizing: border-box; }
+
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+
+      main {
+        width: min(760px, 100%);
+        margin: 0 auto;
+        padding: calc(18px + env(safe-area-inset-top)) 14px calc(24px + env(safe-area-inset-bottom));
+      }
+
+      h1 {
+        margin: 0 0 8px;
+        font-size: 28px;
+        line-height: 1.15;
+      }
+
+      p {
+        margin: 0;
+        color: var(--muted);
+        font-weight: 700;
+        line-height: 1.6;
+      }
+
+      .panel {
+        margin-top: 14px;
+        padding: 14px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--panel);
+      }
+
+      .warning {
+        border-color: #efc9b8;
+        background: #fff6f1;
+      }
+
+      .warning strong {
+        color: var(--danger);
+      }
+
+      .actions {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+        margin-top: 12px;
+      }
+
+      button, a.button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 48px;
+        padding: 10px 12px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: #f8fbfa;
+        color: var(--text);
+        font: inherit;
+        font-weight: 900;
+        text-decoration: none;
+      }
+
+      .primary {
+        border-color: var(--accent);
+        background: var(--accent);
+        color: #fff;
+      }
+
+      .danger {
+        border-color: #efc9b8;
+        background: #fff1ea;
+        color: var(--danger);
+      }
+
+      .site {
+        display: grid;
+        gap: 10px;
+        margin-top: 10px;
+        padding-top: 10px;
+        border-top: 1px solid var(--line);
+      }
+
+      .site:first-child {
+        border-top: 0;
+        padding-top: 0;
+      }
+
+      .site h2 {
+        margin: 0;
+        font-size: 18px;
+      }
+
+      .meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .pill {
+        padding: 4px 8px;
+        border-radius: 999px;
+        background: #e7efec;
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 900;
+      }
+
+      pre {
+        overflow: auto;
+        max-height: 160px;
+        margin: 10px 0 0;
+        padding: 10px;
+        border-radius: 8px;
+        background: #10231f;
+        color: #e9f3ef;
+        font-size: 12px;
+      }
+
+      @media (max-width: 540px) {
+        .actions {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>落石記帳 救出</h1>
+      <p>同じブラウザ・同じURL内に残っている保存データを直接読み出します。</p>
+
+      <section class="panel warning">
+        <p><strong>限界:</strong> iPhone側でサイトデータや履歴が削除された場合は、このページでも取り出せません。データが残っている場合の救出口です。</p>
+      </section>
+
+      <section class="panel">
+        <p id="summary">保存データを確認中...</p>
+        <div class="actions">
+          <button class="primary" id="export-all" type="button">全データJSON</button>
+          <button id="export-raw" type="button">生データJSON</button>
+          <a class="button" href="./index.html">アプリへ戻る</a>
+        </div>
+      </section>
+
+      <section class="panel" id="site-list"></section>
+
+      <section class="panel">
+        <p>検出した保存キー</p>
+        <pre id="raw-keys"></pre>
+      </section>
+    </main>
+
+    <script>
+      const sitesIndexKey = "rockfall-sites-index-v1";
+      const activeSiteKey = "rockfall-active-site-v1";
+
+      const elements = {
+        summary: document.querySelector("#summary"),
+        exportAll: document.querySelector("#export-all"),
+        exportRaw: document.querySelector("#export-raw"),
+        siteList: document.querySelector("#site-list"),
+        rawKeys: document.querySelector("#raw-keys")
+      };
+
+      function siteDataKey(siteId) {
+        return `rockfall-site-data-v1:${siteId}`;
+      }
+
+      function readJson(key, fallback = null) {
+        try {
+          return JSON.parse(localStorage.getItem(key) || "null") ?? fallback;
+        } catch {
+          return fallback;
+        }
+      }
+
+      function rawRockfallStorage() {
+        const output = {};
+        for (let index = 0; index < localStorage.length; index += 1) {
+          const key = localStorage.key(index);
+          if (!key || !key.startsWith("rockfall-")) continue;
+          output[key] = localStorage.getItem(key);
+        }
+        return output;
+      }
+
+      function loadSites() {
+        const index = readJson(sitesIndexKey, []);
+        const sites = Array.isArray(index) ? index : [];
+        return sites.map((site) => ({
+          ...site,
+          data: readJson(siteDataKey(site.id), { records: [], situationPhotos: [], map: null })
+        }));
+      }
+
+      function countPhotos(site) {
+        const records = Array.isArray(site.data?.records) ? site.data.records : [];
+        const rock = records.reduce((sum, record) => sum + (Array.isArray(record.photos) ? record.photos.length : 0), 0);
+        const situation = Array.isArray(site.data?.situationPhotos) ? site.data.situationPhotos.length : 0;
+        return { rock, situation, total: rock + situation };
+      }
+
+      function escapeHtml(value) {
+        return String(value).replace(/[&<>"']/g, (char) => ({
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;"
+        })[char]);
+      }
+
+      function safeName(value) {
+        return String(value || "未設定").replace(/[\\/:*?"<>|]/g, "_").trim() || "未設定";
+      }
+
+      function capacitorPlugin(name) {
+        return window.Capacitor?.Plugins?.[name] || null;
+      }
+
+      function blobToBase64(blob) {
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+      }
+
+      async function saveToDownloads(blob, filename) {
+        const publicStorage = capacitorPlugin("PublicStorage");
+        if (!publicStorage?.saveFile) return "";
+        const result = await publicStorage.saveFile({
+          fileName: filename,
+          base64: await blobToBase64(blob),
+          mimeType: blob.type || "application/octet-stream",
+          collection: "downloads"
+        });
+        return result?.path || "";
+      }
+
+      async function saveOrDownloadBlob(blob, filename) {
+        const publicPath = await saveToDownloads(blob, filename);
+        if (publicPath) {
+          window.alert(`救出ファイルを保存しました。\n内部ストレージ/${publicPath}`);
+          return;
+        }
+        const filesystem = capacitorPlugin("Filesystem");
+        const share = capacitorPlugin("Share");
+        if (filesystem?.writeFile) {
+          const base64 = await blobToBase64(blob);
+          const dataPath = `RockfallExports/${filename}`;
+          const sharePath = `RockfallShare/${filename}`;
+          await filesystem.writeFile({ path: dataPath, data: base64, directory: "DATA", recursive: true });
+          await filesystem.writeFile({ path: sharePath, data: base64, directory: "CACHE", recursive: true });
+          const uriResult = filesystem.getUri
+            ? await filesystem.getUri({ path: sharePath, directory: "CACHE" })
+            : null;
+          if (share?.share && uriResult?.uri) {
+            await share.share({ title: filename, files: [uriResult.uri], dialogTitle: "救出ファイルを共有" });
+          } else {
+            window.alert(`端末内に保存しました。\n${dataPath}`);
+          }
+          return;
+        }
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        link.click();
+        URL.revokeObjectURL(url);
+      }
+
+      function downloadJson(data, filename) {
+        return saveOrDownloadBlob(new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" }), filename);
+      }
+
+      function sitePayload(site) {
+        return {
+          app: "rockfall-field-log-recovery",
+          recoveredAt: new Date().toISOString(),
+          site: {
+            id: site.id,
+            name: site.name,
+            createdAt: site.createdAt,
+            updatedAt: site.updatedAt,
+            records: site.data?.records || [],
+            energyDefaults: site.data?.energyDefaults || { roadHeight: "", angle: "", equivalentFriction: "" },
+            situationPhotos: site.data?.situationPhotos || [],
+            map: site.data?.map || null
+          }
+        };
+      }
+
+      function allPayload() {
+        return {
+          app: "rockfall-field-log-recovery",
+          recoveredAt: new Date().toISOString(),
+          activeSiteId: localStorage.getItem(activeSiteKey) || "",
+          sites: loadSites().map((site) => sitePayload(site).site),
+          raw: rawRockfallStorage()
+        };
+      }
+
+      function photoKindLabel(kind) {
+        if (kind === "shape") return "縦横";
+        if (kind === "depth") return "奥行";
+        if (kind === "situation") return "状況";
+        return "全景";
+      }
+
+      function dataUrlToBytes(dataUrl) {
+        const base64 = String(dataUrl || "").split(",")[1] || "";
+        const binary = atob(base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+        return bytes;
+      }
+
+      function base64ToBytes(base64) {
+        const binary = atob(String(base64 || ""));
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+        return bytes;
+      }
+
+      async function photoBytes(photo) {
+        if (photo?.dataUrl) return dataUrlToBytes(photo.dataUrl);
+        const filesystem = capacitorPlugin("Filesystem");
+        if (!filesystem?.readFile) return new Uint8Array();
+        const paths = [
+          photo?.filePath,
+          photo?.relativePath ? `RockfallPhotos/${photo.relativePath}` : ""
+        ].filter(Boolean);
+        for (const path of [...new Set(paths)]) {
+          try {
+            const result = await filesystem.readFile({ path, directory: "DATA" });
+            const data = String(result.data || "");
+            const bytes = data.startsWith("data:") ? dataUrlToBytes(data) : base64ToBytes(data);
+            if (bytes.length) return bytes;
+          } catch {
+            // Try the next stored path.
+          }
+        }
+        for (const uri of [photo?.uri, photo?.fileUri].filter(Boolean)) {
+          try {
+            const result = await filesystem.readFile({ path: uri });
+            const data = String(result.data || "");
+            const bytes = data.startsWith("data:") ? dataUrlToBytes(data) : base64ToBytes(data);
+            if (bytes.length) return bytes;
+          } catch {
+            // Some historical URI values are not readable.
+          }
+        }
+        return new Uint8Array();
+      }
+
+      function recoveryPhotoPath(photo, fallback) {
+        const relativePath = String(photo?.relativePath || "").replaceAll("\\", "/").replace(/^\/+/, "");
+        return relativePath || fallback;
+      }
+
+      async function sitePhotoEntries(site) {
+        const root = safeName(site.name);
+        const entries = [];
+        for (const record of site.data?.records || []) {
+          for (const photo of record.photos || []) {
+            const bytes = await photoBytes(photo);
+            if (!bytes.length) continue;
+            entries.push({
+              path: `${root}/${recoveryPhotoPath(photo, `落石写真/${record.no}/${photo.fileName || photo.name || "photo.jpg"}`)}`,
+              bytes
+            });
+          }
+        }
+        for (const [index, photo] of (site.data?.situationPhotos || []).entries()) {
+          const bytes = await photoBytes(photo);
+          if (!bytes.length) continue;
+          entries.push({
+            path: `${root}/${recoveryPhotoPath(photo, `状況写真/${photo.fileName || photo.name || `${String(index + 1).padStart(2, "0")}.jpg`}`)}`,
+            bytes
+          });
+        }
+        return entries;
+      }
+
+      function makeZip(entries) {
+        const files = [];
+        const central = [];
+        let offset = 0;
+        for (const entry of entries) {
+          const name = utf8Bytes(entry.path);
+          const crc = crc32(entry.bytes);
+          const local = concatBytes(
+            u32(0x04034b50), u16(20), u16(0x0800), u16(0), u16(0), u16(0),
+            u32(crc), u32(entry.bytes.length), u32(entry.bytes.length),
+            u16(name.length), u16(0), name, entry.bytes
+          );
+          files.push(local);
+          central.push(concatBytes(
+            u32(0x02014b50), u16(20), u16(20), u16(0x0800), u16(0), u16(0), u16(0),
+            u32(crc), u32(entry.bytes.length), u32(entry.bytes.length),
+            u16(name.length), u16(0), u16(0), u16(0), u16(0), u32(0), u32(offset), name
+          ));
+          offset += local.length;
+        }
+        const centralBytes = concatBytes(...central);
+        const end = concatBytes(
+          u32(0x06054b50), u16(0), u16(0), u16(entries.length), u16(entries.length),
+          u32(centralBytes.length), u32(offset), u16(0)
+        );
+        return new Blob([concatBytes(...files, centralBytes, end)], { type: "application/zip" });
+      }
+
+      function utf8Bytes(text) {
+        return new TextEncoder().encode(text);
+      }
+
+      function u16(value) {
+        return new Uint8Array([value & 255, (value >>> 8) & 255]);
+      }
+
+      function u32(value) {
+        return new Uint8Array([value & 255, (value >>> 8) & 255, (value >>> 16) & 255, (value >>> 24) & 255]);
+      }
+
+      function concatBytes(...parts) {
+        const length = parts.reduce((sum, part) => sum + part.length, 0);
+        const result = new Uint8Array(length);
+        let offset = 0;
+        for (const part of parts) {
+          result.set(part, offset);
+          offset += part.length;
+        }
+        return result;
+      }
+
+      function crc32(bytes) {
+        let crc = -1;
+        for (const byte of bytes) {
+          crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 255];
+        }
+        return (crc ^ -1) >>> 0;
+      }
+
+      const crcTable = Array.from({ length: 256 }, (_, index) => {
+        let value = index;
+        for (let bit = 0; bit < 8; bit += 1) {
+          value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+        }
+        return value >>> 0;
+      });
+
+      function render() {
+        const sites = loadSites();
+        const raw = rawRockfallStorage();
+        const photoTotal = sites.reduce((sum, site) => sum + countPhotos(site).total, 0);
+        elements.summary.textContent = `検出: 現場 ${sites.length}件 / 写真 ${photoTotal}枚 / 保存キー ${Object.keys(raw).length}件`;
+        elements.rawKeys.textContent = Object.keys(raw).sort().join("\n") || "rockfall保存キーは見つかりません。";
+        elements.siteList.innerHTML = sites.length ? sites.map((site, index) => {
+          const photos = countPhotos(site);
+          const records = Array.isArray(site.data?.records) ? site.data.records.length : 0;
+          return `
+            <article class="site">
+              <h2>${escapeHtml(site.name || `現場${index + 1}`)}</h2>
+              <div class="meta">
+                <span class="pill">記録 ${records}件</span>
+                <span class="pill">落石写真 ${photos.rock}枚</span>
+                <span class="pill">状況写真 ${photos.situation}枚</span>
+              </div>
+              <div class="actions">
+                <button type="button" data-json="${index}">この現場JSON</button>
+                <button type="button" data-zip="${index}">この現場写真ZIP</button>
+              </div>
+            </article>
+          `;
+        }).join("") : "<p>現場データが見つかりません。</p>";
+      }
+
+      elements.exportAll.addEventListener("click", () => {
+        downloadJson(allPayload(), `落石記帳_全データ救出_${new Date().toISOString().slice(0, 10)}.json`);
+      });
+
+      elements.exportRaw.addEventListener("click", () => {
+        downloadJson(rawRockfallStorage(), `落石記帳_localStorage生データ_${new Date().toISOString().slice(0, 10)}.json`);
+      });
+
+      elements.siteList.addEventListener("click", async (event) => {
+        const jsonButton = event.target.closest("[data-json]");
+        const zipButton = event.target.closest("[data-zip]");
+        const sites = loadSites();
+        if (jsonButton) {
+          const site = sites[Number(jsonButton.dataset.json)];
+          if (site) downloadJson(sitePayload(site), `${safeName(site.name)}_救出バックアップ.json`);
+        }
+        if (zipButton) {
+          const site = sites[Number(zipButton.dataset.zip)];
+          if (!site) return;
+          zipButton.disabled = true;
+          const defaultLabel = zipButton.textContent;
+          zipButton.textContent = "画像読込中...";
+          try {
+            const entries = await sitePhotoEntries(site);
+            if (!entries.length) {
+              window.alert("この現場の画像本体を読み込めませんでした。内部保存一覧に画像が残っているか確認してください。");
+              return;
+            }
+            await saveOrDownloadBlob(makeZip(entries), `${safeName(site.name)}_救出写真.zip`);
+          } catch {
+            window.alert("写真ZIPの作成に失敗しました。まず全データJSONを出力してください。");
+          } finally {
+            zipButton.disabled = false;
+            zipButton.textContent = defaultLabel;
+          }
+        }
+      });
+
+      render();
+    </script>
+  </body>
 </html>
