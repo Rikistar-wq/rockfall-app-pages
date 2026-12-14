@@ -597,6 +597,35 @@ body.record-create-mode #new-record {
   font-weight: 900;
 }
 
+.photo-pad-toggle {
+  flex: 0 0 auto;
+  min-height: 34px;
+  margin-left: auto;
+  padding: 4px 12px;
+  border: 1px solid #aecfc0;
+  border-radius: 8px;
+  color: var(--accent-strong);
+  background: #ffffff;
+  font-size: 12px;
+  font-weight: 900;
+}
+
+/* 落石一覧・状況一覧を見るときは、見出しの帯だけ残して写真を隠さない */
+.photo-capture-pad.collapsed {
+  width: fit-content;
+  padding: 6px 10px;
+}
+
+.photo-capture-pad.collapsed .photo-capture-pad-head {
+  align-items: center;
+  margin-bottom: 0;
+}
+
+.photo-capture-pad.collapsed .photo-capture-pad-head span,
+.photo-capture-pad.collapsed .photo-capture-columns {
+  display: none;
+}
+
 .photo-capture-columns {
   display: grid;
   grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
@@ -2539,4 +2568,51 @@ body.keypad-hidden .bottom-keypad {
   border-color: #b3402f;
   background: #b3402f;
   color: #ffffff;
+}
+
+.field-label-hint {
+  display: block;
+  margin-top: 2px;
+  color: var(--accent-strong);
+  font-size: 0.65em;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+/* 図面画面の縮尺(10m基準線から計算、拡大率に合わせて更新) */
+.map-scale-bar {
+  position: absolute;
+  top: 10px;
+  right: 22px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  max-width: calc(100% - 20px);
+  padding: 4px 8px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 2px 8px rgba(23, 33, 29, 0.18);
+  pointer-events: none;
+}
+
+.map-scale-bar[hidden] {
+  display: none;
+}
+
+.map-scale-label {
+  color: #a33a32;
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 1.1;
+}
+
+.map-scale-line {
+  display: block;
+  height: 6px;
+  max-width: 100%;
+  border: 2px solid #a33a32;
+  border-top: 0;
+  box-sizing: border-box;
 }

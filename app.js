@@ -81,8 +81,8 @@ const fields = [
     ],
     excel: "L"
   },
-  { id: "workRangeA", label: "予防工 範囲A", unit: "m", type: "rangeChoice", excel: "M", quickValues: ["2", "4", "6", "8", "10", "12", "14", "16", "18", "20"], onlyWhen: { id: "workType", value: "3" } },
-  { id: "workRangeB", label: "予防工 範囲B", unit: "m", type: "rangeChoice", excel: "N", quickValues: ["2", "4", "6", "8", "10", "12", "14", "16", "18", "20"], onlyWhen: { id: "workType", value: "3" } }
+  { id: "workRangeA", label: "予防工 縦", unit: "m", type: "rangeChoice", excel: "M", quickValues: ["2", "4", "6", "8", "10", "12", "14", "16", "18", "20"], onlyWhen: { id: "workType", value: "3" } },
+  { id: "workRangeB", label: "予防工 横", unit: "m", type: "rangeChoice", excel: "N", quickValues: ["2", "4", "6", "8", "10", "12", "14", "16", "18", "20"], onlyWhen: { id: "workType", value: "3" } }
 ];
 
 const exportFields = [
@@ -157,6 +157,8 @@ let hardwareKeyBusy = false;
 let hardwareKeyNoticeTimer = 0;
 let lastValueState = null;
 let photoListMode = "";
+// 落石一覧・状況一覧を見るときは右手用撮影パッドをたたんで、写真が隠れないようにする。
+let photoPadCollapsed = false;
 let mapFileMode = "replace";
 let quietStorageSave = false;
 let mapImageCache = null;
@@ -320,6 +322,9 @@ const elements = {
   mapWorkflowProgress: document.querySelector("#map-workflow-progress"),
   mapWorkflowPrimary: document.querySelector("#map-workflow-primary"),
   mapViewportLock: document.querySelector("#map-viewport-lock"),
+  mapScaleBar: document.querySelector("#map-scale-bar"),
+  mapScaleLabel: document.querySelector("#map-scale-label"),
+  mapScaleLine: document.querySelector("#map-scale-line"),
   mapNextUnplaced: document.querySelector("#map-next-unplaced"),
   mapWorkflowUndo: document.querySelector("#map-workflow-undo"),
   mapNavMap: document.querySelector("#map-nav-map"),
@@ -332,6 +337,7 @@ const elements = {
   photoMenu: document.querySelector("#photo-menu"),
   photoPanel: document.querySelector("#photo-panel"),
   photoCapturePad: document.querySelector("#photo-capture-pad"),
+  photoPadToggle: document.querySelector("#photo-pad-toggle"),
   photoMeta: document.querySelector("#photo-meta"),
   photoStatusGrid: document.querySelector("#photo-status-grid"),
   photoFolderNote: document.querySelector("#photo-folder-note"),
@@ -1403,6 +1409,14 @@ function renderFocus() {
     (activeAppView === "input" && isNumericField(field));
   document.body.classList.toggle("keypad-hidden", !showKeypad);
   elements.fieldLabel.textContent = field.label;
+  // 横を入力するときに、先に入れた縦の長さを見えるようにする。
+  if (field.id === "workRangeB") {
+    const vertical = currentRecord().values.workRangeA;
+    const hint = document.createElement("span");
+    hint.className = "field-label-hint";
+    hint.textContent = vertical ? `縦は ${vertical}m` : "縦は未入力";
+    elements.fieldLabel.append(hint);
+  }
   elements.stepCount.textContent = `${currentVisibleIndex() + 1} / ${visible.length}`;
   elements.valueText.textContent = displayValue(field, value, true);
   elements.valueText.classList.toggle("empty", !value);
@@ -1558,6 +1572,11 @@ function renderPhoto() {
   elements.toggleRockList.textContent = photoListMode === "rock" ? "落石閉じる" : "落石一覧";
   elements.toggleSituationList.textContent = photoListMode === "situation" ? "状況閉じる" : "状況一覧";
   elements.photoList.hidden = !photoListMode;
+  elements.photoCapturePad?.classList.toggle("collapsed", photoPadCollapsed);
+  if (elements.photoPadToggle) {
+    elements.photoPadToggle.textContent = photoPadCollapsed ? "パッドを開く" : "たたむ";
+    elements.photoPadToggle.setAttribute("aria-expanded", String(!photoPadCollapsed));
+  }
   if (photoListMode === "rock") {
     elements.photoList.innerHTML =
       recordPhotos.map((photo, index) => photoListItem(photo, index, "rock")).join("") ||
@@ -1803,6 +1822,7 @@ async function drawMapCanvas() {
   const pixelRatio = window.devicePixelRatio || 1;
 
   if (!map) {
+    renderMapScaleBar(0, 0);
     updateMapPanBounds(false);
     canvas.style.width = `${width}px`;
     canvas.style.height = `${height}px`;
@@ -1835,10 +1855,31 @@ async function drawMapCanvas() {
   context.drawImage(image, 0, 0, displayWidth, displayHeight);
   drawMapHelpers(context, displayWidth, displayHeight);
   drawMapPoints(context, displayWidth, displayHeight, renderPixelRatio);
+  renderMapScaleBar(displayWidth, displayHeight);
   if (mapPanNeedsCenter) {
     mapPanNeedsCenter = false;
     requestAnimationFrame(centerMapInViewport);
   }
+}
+
+// 10m基準線の長さから、今の拡大率での縮尺を図面画面の隅に常に表示する。
+function renderMapScaleBar(displayWidth, displayHeight) {
+  const bar = elements.mapScaleBar;
+  if (!bar) return;
+  const reference = activeSite?.map?.reference;
+  const pixelsPer10m = reference?.start && reference?.end
+    ? Math.hypot((reference.end.x - reference.start.x) * displayWidth, (reference.end.y - reference.start.y) * displayHeight)
+    : 0;
+  if (!pixelsPer10m) {
+    bar.hidden = true;
+    return;
+  }
+  const pixelsPerMeter = pixelsPer10m / 10;
+  const steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
+  const meters = steps.find((step) => step * pixelsPerMeter >= 60) || steps[steps.length - 1];
+  elements.mapScaleLine.style.width = `${Math.max(1, Math.round(meters * pixelsPerMeter))}px`;
+  elements.mapScaleLabel.textContent = `${meters}m`;
+  bar.hidden = false;
 }
 
 function cappedMapPixelRatio(width, height, deviceRatio = 1) {
@@ -5865,6 +5906,7 @@ function clearCurrentSiteData() {
   activeFieldIndex = 0;
   pendingPhoto = null;
   photoListMode = "";
+  photoPadCollapsed = Boolean(photoListMode);
   mapPlotMode = "rock";
   mapToolMode = "view";
   activeSituationIndex = 0;
@@ -5881,6 +5923,7 @@ function clearCurrentSiteData() {
     activeRecordIndex = previous.activeRecordIndex;
     activeFieldIndex = previous.activeFieldIndex;
     photoListMode = previous.photoListMode;
+    photoPadCollapsed = Boolean(photoListMode);
     mapPlotMode = previous.mapPlotMode;
     mapToolMode = previous.mapToolMode;
     activeSituationIndex = previous.activeSituationIndex;
@@ -6114,6 +6157,10 @@ elements.settingImportConcurrency.addEventListener("change", (event) => {
 elements.mapButton?.addEventListener("click", openMapModal);
 elements.photoButton?.addEventListener("click", () => {
   if (activeAppView === "photo") {
+    if (photoPadCollapsed) {
+      photoPadCollapsed = false;
+      renderPhoto();
+    }
     elements.photoCapturePad?.scrollIntoView({ behavior: "smooth", block: "end" });
     return;
   }
@@ -6211,10 +6258,16 @@ elements.photoList.addEventListener("click", (event) => {
 });
 elements.toggleRockList.addEventListener("click", () => {
   photoListMode = photoListMode === "rock" ? "" : "rock";
+  photoPadCollapsed = Boolean(photoListMode);
   renderPhoto();
 });
 elements.toggleSituationList.addEventListener("click", () => {
   photoListMode = photoListMode === "situation" ? "" : "situation";
+  photoPadCollapsed = Boolean(photoListMode);
+  renderPhoto();
+});
+elements.photoPadToggle?.addEventListener("click", () => {
+  photoPadCollapsed = !photoPadCollapsed;
   renderPhoto();
 });
 elements.exportPhotos?.addEventListener("click", exportPhotoZipSafe);

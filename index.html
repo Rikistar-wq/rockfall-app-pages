@@ -11,7 +11,7 @@
     <link rel="manifest" href="manifest.webmanifest">
     <link rel="icon" href="icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="icon.svg">
-    <link rel="stylesheet" href="styles.css?v=62-field-first-44">
+    <link rel="stylesheet" href="styles.css?v=62-field-first-45">
     <style>
       .map-crosshair {
         position: fixed !important;
@@ -108,6 +108,7 @@
           <div class="photo-capture-pad-head">
             <strong>右手用撮影パッド</strong>
             <span>右列が基本撮影</span>
+            <button class="photo-pad-toggle" id="photo-pad-toggle" type="button" aria-expanded="true">たたむ</button>
           </div>
           <div class="photo-capture-columns">
             <div class="photo-capture-column secondary">
@@ -339,6 +340,10 @@
               <button class="primary-button" id="select-map" type="button">図面を選択</button>
             </div>
           </div>
+          <div class="map-scale-bar" id="map-scale-bar" aria-label="縮尺" hidden>
+            <span class="map-scale-label" id="map-scale-label"></span>
+            <span class="map-scale-line" id="map-scale-line"></span>
+          </div>
           <div class="map-target-bar map-record-picker" id="map-record-picker" hidden>
             <div class="map-target-switch" role="group" aria-label="プロット対象">
               <button class="small-button neutral-button selected" id="map-rock-mode" type="button">落石</button>
@@ -507,9 +512,9 @@
 
       if (new URLSearchParams(location.search).has("debug")) showLocalDebug("local page boot");
     </script>
-    <script src="app.js?v=62-field-first-51"></script>
+    <script src="app.js?v=62-field-first-52"></script>
     <script src="patch-v41.js?v=62-field-first-37"></script>
-    <script src="tutorial.js?v=62-field-first-8"></script>
+    <script src="tutorial.js?v=62-field-first-9"></script>
     <script>
       (() => {
         // app.js の描画・タップ判定を同じ実装に固定する。以下は旧版読込失敗時だけのフォールバック。

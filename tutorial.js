@@ -218,9 +218,9 @@
       },
       done: () => !onField("commentA")
     },
-    choiceStep("workType", '#quick-row [data-choice="3"]', "「予防工」は除去工・ロープ掛工・ロープ伏工・その他から選びます。ロープ伏工を選んだときだけ「範囲A」「範囲B」の入力が増えます。練習では矢印の「ロープ伏工」を押してください。"),
-    choiceStep("workRangeA", "#quick-row button[data-quick-value]", "ロープ伏工の「範囲A」をメートルのボタンから選びます。練習では矢印のボタンを押してください。"),
-    choiceStep("workRangeB", "#quick-row button[data-quick-value]", "「範囲B」も同じように選びます。"),
+    choiceStep("workType", '#quick-row [data-choice="3"]', "「予防工」は除去工・ロープ掛工・ロープ伏工・その他から選びます。ロープ伏工を選んだときだけ「縦」「横」の入力が増えます。練習では矢印の「ロープ伏工」を押してください。"),
+    choiceStep("workRangeA", "#quick-row button[data-quick-value]", "ロープ伏工の「縦」をメートルのボタンから選びます。練習では矢印のボタンを押してください。"),
+    choiceStep("workRangeB", "#quick-row button[data-quick-value]", "「横」も同じように選びます。上に先ほど選んだ縦の長さが出ます。"),
     {
       chapter: "記帳",
       screen: "input",
@@ -916,6 +916,9 @@
       situationPhotos = [];
       storageAdapter.removeItem(activeSiteKey);
     }
+    // 練習で開いた写真一覧を閉じ、たたんだ右手用撮影パッドを元に戻す。
+    photoListMode = "";
+    photoPadCollapsed = false;
     activeAppView = "home";
     saveUiState();
     render();
