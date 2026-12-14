@@ -1,4 +1,4 @@
-const cacheName = "rockfall-log-v62-field-first-63";
+const cacheName = "rockfall-log-v62-field-first-64";
 const assets = [
   "./",
   "./index.html",

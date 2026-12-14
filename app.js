@@ -366,7 +366,7 @@ function loadAppSettings() {
       backupStep: [5, 10, 20].includes(Number(saved.backupStep)) ? Number(saved.backupStep) : 10,
       zipBatchSize: [5, 10, 20].includes(Number(saved.zipBatchSize)) ? Number(saved.zipBatchSize) : 10,
       importConcurrency: [1, 2, 3].includes(Number(saved.importConcurrency)) ? Number(saved.importConcurrency) : 2,
-      mapScaleDisplay: saved.mapScaleDisplay === "grid" ? "grid" : "ruler",
+      mapScaleDisplay: ["grid", "gridOnly"].includes(saved.mapScaleDisplay) ? saved.mapScaleDisplay : "ruler",
       mapGridSpacing: saved.mapGridSpacing === "10" ? "10" : "auto"
     };
   } catch {
@@ -1868,8 +1868,34 @@ async function drawMapCanvas() {
 // 設定で「方眼+定規」を選ぶと、定規の目盛りにそろえたうすい方眼も重ねる。
 // 定規と方眼は画面に固定(透明な方眼紙を図面に重ねるイメージ)。拡大・縮小で目盛りの間隔が変わる。
 // 画面に出すだけで、出力するプロット図には入れない。
-const mapRulerBottomOffset = 138; // 下の操作バーと案内文(画面下から約130px)の上
-const mapRulerThickness = 34;
+const mapRulerThickness = 24;
+
+// 図面の下にある操作バー・案内文・画面切替の中で、いちばん上にあるものの上端。
+// 操作バーは文字の折り返しで高さが端末ごとに変わる(iPhoneの縦画面で2行になる)ので、固定値ではなく実際に測る。
+function mapRulerAreaBottom(height) {
+  const selectors = ["#map-workflow-bar", "#map-mode-hint", ".map-field-nav"];
+  let bottom = height;
+  selectors.forEach((selector) => {
+    const element = elements.mapModal.querySelector(selector);
+    if (!element || element.hidden) return;
+    const rect = element.getBoundingClientRect();
+    if (!rect.width || !rect.height || getComputedStyle(element).display === "none") return;
+    bottom = Math.min(bottom, rect.top);
+  });
+  return Math.round(bottom - 6);
+}
+
+// 文字を白いふちどり付きで書く(半透明の地でも図面の線に埋もれない)。
+function drawRulerText(context, text, x, y) {
+  context.save();
+  context.lineJoin = "round";
+  context.lineWidth = 3;
+  context.strokeStyle = "rgba(255, 255, 255, 0.95)";
+  context.strokeText(text, x, y);
+  context.fillStyle = "#7d2a24";
+  context.fillText(text, x, y);
+  context.restore();
+}
 
 function mapRulerTicks(pixelsPerMeter) {
   const steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000];
@@ -1909,13 +1935,15 @@ function renderMapRuler(displayWidth, displayHeight) {
   // 見出し(閉じるボタン)の高さは端末で違うので実際に測る。
   const toolbar = elements.mapModal.querySelector(".map-toolbar");
   const areaTop = Math.round((toolbar ? toolbar.getBoundingClientRect().bottom : 56) + 6);
-  const areaBottom = height - mapRulerBottomOffset;
+  const areaBottom = mapRulerAreaBottom(height);
+  const showRuler = appSettings.mapScaleDisplay !== "gridOnly";
+  const showGrid = appSettings.mapScaleDisplay !== "ruler";
   const horizontalY = areaBottom - mapRulerThickness; // 横の定規の線(上端)
   const originX = 10;
-  const verticalX = width - 18; // 縦の定規の線(右端)
+  const verticalX = width - 12; // 縦の定規の線(右端)
   const originY = areaTop + 8;
-  const horizontalEnd = verticalX - 56;
-  const verticalEnd = horizontalY - 8;
+  const horizontalEnd = verticalX - 44;
+  const verticalEnd = horizontalY - 6;
   if (horizontalEnd <= originX || verticalEnd <= originY) return;
   const { major, minor } = mapRulerTicks(pixelsPerMeter);
   const color = "#a33a32";
@@ -1923,7 +1951,7 @@ function renderMapRuler(displayWidth, displayHeight) {
   // 方眼のマス: 「10m固定」なら拡大・縮小しても常に1マス10m。「拡大に合わせて変える」なら定規の太い目盛りと同じ。
   // どちらも定規の0mから引くので、方眼の線は定規の目盛りと重なる。縮小しすぎて4pxより細かいときは引かない。
   const gridSpacing = (appSettings.mapGridSpacing === "10" ? 10 : major) * pixelsPerMeter;
-  if (appSettings.mapScaleDisplay === "grid" && gridSpacing >= 4) {
+  if (showGrid && gridSpacing >= 4) {
     context.save();
     context.beginPath();
     context.rect(0, areaTop, width, areaBottom - areaTop);
@@ -1947,18 +1975,25 @@ function renderMapRuler(displayWidth, displayHeight) {
     context.restore();
   }
 
-  // 数字が図面の線に埋もれないよう、定規の地は白でしっかり塗る。
-  context.font = "900 14px system-ui, sans-serif";
-  context.fillStyle = "rgba(255, 255, 255, 0.96)";
-  context.strokeStyle = "rgba(163, 58, 50, 0.45)";
-  context.lineWidth = 1;
-  roundedRect(context, originX - 6, horizontalY, horizontalEnd - originX + 30, mapRulerThickness, 4);
-  context.fill();
-  context.stroke();
-  roundedRect(context, verticalX - 50, originY - 8, 54, verticalEnd - originY + 16, 4);
-  context.fill();
-  context.stroke();
+  context.font = "800 12px system-ui, sans-serif";
+  if (!showRuler) {
+    // 方眼のみのときは、1マスが何mかだけ左下に小さく出す。
+    if (gridSpacing >= 4) {
+      context.textAlign = "left";
+      context.textBaseline = "alphabetic";
+      drawRulerText(context, `方眼 1マス ${formatRulerMeters(appSettings.mapGridSpacing === "10" ? 10 : major)}`, originX, areaBottom - 4);
+    }
+    return;
+  }
 
+  // 定規の地は半透明にして、下の図面が透けて見えるようにする(数字は白ふちで読めるようにする)。
+  context.fillStyle = "rgba(255, 255, 255, 0.5)";
+  roundedRect(context, originX - 6, horizontalY, horizontalEnd - originX + 26, mapRulerThickness, 4);
+  context.fill();
+  roundedRect(context, verticalX - 40, originY - 8, 44, verticalEnd - originY + 16, 4);
+  context.fill();
+
+  context.globalAlpha = 0.85;
   context.strokeStyle = color;
   context.fillStyle = color;
   context.lineWidth = 2;
@@ -1973,7 +2008,7 @@ function renderMapRuler(displayWidth, displayHeight) {
   const tickSize = (meters) => {
     const isMajor = Math.abs(meters / major - Math.round(meters / major)) < 1e-6;
     const isMid = Math.abs(meters / (major / 2) - Math.round(meters / (major / 2))) < 1e-6;
-    return { isMajor, size: isMajor ? 11 : isMid ? 7 : 4 };
+    return { isMajor, size: isMajor ? 8 : isMid ? 5 : 3 };
   };
   context.textBaseline = "alphabetic";
   for (let i = 0; i <= count(horizontalEnd - originX); i += 1) {
@@ -1988,8 +2023,7 @@ function renderMapRuler(displayWidth, displayHeight) {
     if (isMajor) {
       // 数字は目盛りの真下に。0mだけは左端からはみ出さないよう左寄せ。
       context.textAlign = meters === 0 ? "left" : "center";
-      context.fillStyle = "#7d2a24";
-      context.fillText(formatRulerMeters(meters), meters === 0 ? x - 2 : x, horizontalY + 29);
+      drawRulerText(context, formatRulerMeters(meters), meters === 0 ? x - 2 : x, horizontalY + 21);
     }
   }
   for (let i = 0; i <= count(verticalEnd - originY); i += 1) {
@@ -2003,10 +2037,10 @@ function renderMapRuler(displayWidth, displayHeight) {
     context.stroke();
     if (isMajor) {
       context.textAlign = "right";
-      context.fillStyle = "#7d2a24";
-      context.fillText(formatRulerMeters(meters), verticalX - 14, meters === 0 ? y + 12 : y + 5);
+      drawRulerText(context, formatRulerMeters(meters), verticalX - 10, meters === 0 ? y + 11 : y + 4);
     }
   }
+  context.globalAlpha = 1;
 }
 
 function cappedMapPixelRatio(width, height, deviceRatio = 1) {
@@ -6271,7 +6305,7 @@ elements.settingZipBatchSize.value = String(appSettings.zipBatchSize);
 elements.settingImportConcurrency.value = String(appSettings.importConcurrency);
 if (elements.settingMapScaleDisplay) elements.settingMapScaleDisplay.value = appSettings.mapScaleDisplay;
 elements.settingMapScaleDisplay?.addEventListener("change", (event) => {
-  appSettings.mapScaleDisplay = event.target.value === "grid" ? "grid" : "ruler";
+  appSettings.mapScaleDisplay = ["grid", "gridOnly"].includes(event.target.value) ? event.target.value : "ruler";
   saveAppSettings();
   renderMap();
 });
