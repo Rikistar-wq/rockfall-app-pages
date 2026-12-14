@@ -325,6 +325,9 @@ const elements = {
   mapScaleBar: document.querySelector("#map-scale-bar"),
   mapScaleLabel: document.querySelector("#map-scale-label"),
   mapScaleLine: document.querySelector("#map-scale-line"),
+  mapScaleBarVertical: document.querySelector("#map-scale-bar-vertical"),
+  mapScaleLabelVertical: document.querySelector("#map-scale-label-vertical"),
+  mapScaleLineVertical: document.querySelector("#map-scale-line-vertical"),
   mapNextUnplaced: document.querySelector("#map-next-unplaced"),
   mapWorkflowUndo: document.querySelector("#map-workflow-undo"),
   mapNavMap: document.querySelector("#map-nav-map"),
@@ -1862,9 +1865,10 @@ async function drawMapCanvas() {
   }
 }
 
-// 10m基準線の長さから、今の拡大率での縮尺を図面画面の隅に常に表示する。
+// 10m基準線の長さから、今の拡大率での縮尺を図面画面の左下(横)と右側(縦)に常に表示する。
 function renderMapScaleBar(displayWidth, displayHeight) {
   const bar = elements.mapScaleBar;
+  const verticalBar = elements.mapScaleBarVertical;
   if (!bar) return;
   const reference = activeSite?.map?.reference;
   const pixelsPer10m = reference?.start && reference?.end
@@ -1872,14 +1876,21 @@ function renderMapScaleBar(displayWidth, displayHeight) {
     : 0;
   if (!pixelsPer10m) {
     bar.hidden = true;
+    if (verticalBar) verticalBar.hidden = true;
     return;
   }
   const pixelsPerMeter = pixelsPer10m / 10;
   const steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
   const meters = steps.find((step) => step * pixelsPerMeter >= 60) || steps[steps.length - 1];
-  elements.mapScaleLine.style.width = `${Math.max(1, Math.round(meters * pixelsPerMeter))}px`;
+  const length = `${Math.max(1, Math.round(meters * pixelsPerMeter))}px`;
+  elements.mapScaleLine.style.width = length;
   elements.mapScaleLabel.textContent = `${meters}m`;
   bar.hidden = false;
+  if (verticalBar) {
+    elements.mapScaleLineVertical.style.height = length;
+    elements.mapScaleLabelVertical.textContent = `${meters}m`;
+    verticalBar.hidden = false;
+  }
 }
 
 function cappedMapPixelRatio(width, height, deviceRatio = 1) {

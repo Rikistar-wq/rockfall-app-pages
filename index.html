@@ -11,7 +11,7 @@
     <link rel="manifest" href="manifest.webmanifest">
     <link rel="icon" href="icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="icon.svg">
-    <link rel="stylesheet" href="styles.css?v=62-field-first-45">
+    <link rel="stylesheet" href="styles.css?v=62-field-first-46">
     <style>
       .map-crosshair {
         position: fixed !important;
@@ -340,9 +340,13 @@
               <button class="primary-button" id="select-map" type="button">図面を選択</button>
             </div>
           </div>
-          <div class="map-scale-bar" id="map-scale-bar" aria-label="縮尺" hidden>
+          <div class="map-scale-bar" id="map-scale-bar" aria-label="縮尺(横)" hidden>
             <span class="map-scale-label" id="map-scale-label"></span>
             <span class="map-scale-line" id="map-scale-line"></span>
+          </div>
+          <div class="map-scale-bar map-scale-bar-vertical" id="map-scale-bar-vertical" aria-label="縮尺(縦)" hidden>
+            <span class="map-scale-label" id="map-scale-label-vertical"></span>
+            <span class="map-scale-line" id="map-scale-line-vertical"></span>
           </div>
           <div class="map-target-bar map-record-picker" id="map-record-picker" hidden>
             <div class="map-target-switch" role="group" aria-label="プロット対象">
@@ -512,7 +516,7 @@
 
       if (new URLSearchParams(location.search).has("debug")) showLocalDebug("local page boot");
     </script>
-    <script src="app.js?v=62-field-first-52"></script>
+    <script src="app.js?v=62-field-first-53"></script>
     <script src="patch-v41.js?v=62-field-first-37"></script>
     <script src="tutorial.js?v=62-field-first-9"></script>
     <script>
