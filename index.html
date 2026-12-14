@@ -260,6 +260,7 @@
           <div><dt><label for="setting-zip-batch-size">ZIP分割</label></dt><dd><select id="setting-zip-batch-size"><option value="5">落石5件ごと</option><option value="10">落石10件ごと</option><option value="20">落石20件ごと</option></select></dd></div>
           <div><dt><label for="setting-import-concurrency">ZIP取込速度</label></dt><dd><select id="setting-import-concurrency"><option value="1">安定</option><option value="2">標準</option><option value="3">高速</option></select></dd></div>
           <div><dt><label for="setting-map-scale-display">図面の縮尺</label></dt><dd><select id="setting-map-scale-display"><option value="ruler">定規</option><option value="grid">方眼+定規</option></select></dd></div>
+          <div><dt><label for="setting-map-grid-spacing">方眼のマス</label></dt><dd><select id="setting-map-grid-spacing"><option value="auto">拡大に合わせて変える</option><option value="10">10m固定</option></select></dd></div>
           <div><dt>合成フォルダ</dt><dd>合成用</dd></div>
           <div><dt>起動時</dt><dd>前回現場</dd></div>
           <div><dt>バージョン</dt><dd>v62.33 写真帳条件欄整理</dd></div>
@@ -510,7 +511,7 @@
 
       if (new URLSearchParams(location.search).has("debug")) showLocalDebug("local page boot");
     </script>
-    <script src="app.js?v=62-field-first-55"></script>
+    <script src="app.js?v=62-field-first-57"></script>
     <script src="patch-v41.js?v=62-field-first-37"></script>
     <script src="tutorial.js?v=62-field-first-9"></script>
     <script>

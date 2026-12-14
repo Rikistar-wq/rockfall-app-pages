@@ -281,6 +281,7 @@ const elements = {
   settingZipBatchSize: document.querySelector("#setting-zip-batch-size"),
   settingImportConcurrency: document.querySelector("#setting-import-concurrency"),
   settingMapScaleDisplay: document.querySelector("#setting-map-scale-display"),
+  settingMapGridSpacing: document.querySelector("#setting-map-grid-spacing"),
   internalFilesPanel: document.querySelector("#internal-files-panel"),
   internalFilesList: document.querySelector("#internal-files-list"),
   mapButton: document.querySelector("#map-button"),
@@ -365,10 +366,11 @@ function loadAppSettings() {
       backupStep: [5, 10, 20].includes(Number(saved.backupStep)) ? Number(saved.backupStep) : 10,
       zipBatchSize: [5, 10, 20].includes(Number(saved.zipBatchSize)) ? Number(saved.zipBatchSize) : 10,
       importConcurrency: [1, 2, 3].includes(Number(saved.importConcurrency)) ? Number(saved.importConcurrency) : 2,
-      mapScaleDisplay: saved.mapScaleDisplay === "grid" ? "grid" : "ruler"
+      mapScaleDisplay: saved.mapScaleDisplay === "grid" ? "grid" : "ruler",
+      mapGridSpacing: saved.mapGridSpacing === "10" ? "10" : "auto"
     };
   } catch {
-    return { backupStep: 10, zipBatchSize: 10, importConcurrency: 2, mapScaleDisplay: "ruler" };
+    return { backupStep: 10, zipBatchSize: 10, importConcurrency: 2, mapScaleDisplay: "ruler", mapGridSpacing: "auto" };
   }
 }
 
@@ -1867,7 +1869,7 @@ async function drawMapCanvas() {
 // 定規と方眼は画面に固定(透明な方眼紙を図面に重ねるイメージ)。拡大・縮小で目盛りの間隔が変わる。
 // 画面に出すだけで、出力するプロット図には入れない。
 const mapRulerBottomOffset = 138; // 下の操作バーと案内文(画面下から約130px)の上
-const mapRulerThickness = 26;
+const mapRulerThickness = 34;
 
 function mapRulerTicks(pixelsPerMeter) {
   const steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000];
@@ -1912,29 +1914,31 @@ function renderMapRuler(displayWidth, displayHeight) {
   const originX = 10;
   const verticalX = width - 18; // 縦の定規の線(右端)
   const originY = areaTop + 8;
-  const horizontalEnd = verticalX - 40;
+  const horizontalEnd = verticalX - 56;
   const verticalEnd = horizontalY - 8;
   if (horizontalEnd <= originX || verticalEnd <= originY) return;
   const { major, minor } = mapRulerTicks(pixelsPerMeter);
   const color = "#a33a32";
 
-  if (appSettings.mapScaleDisplay === "grid") {
+  // 方眼のマス: 「10m固定」なら拡大・縮小しても常に1マス10m。「拡大に合わせて変える」なら定規の太い目盛りと同じ。
+  // どちらも定規の0mから引くので、方眼の線は定規の目盛りと重なる。縮小しすぎて4pxより細かいときは引かない。
+  const gridSpacing = (appSettings.mapGridSpacing === "10" ? 10 : major) * pixelsPerMeter;
+  if (appSettings.mapScaleDisplay === "grid" && gridSpacing >= 4) {
     context.save();
     context.beginPath();
     context.rect(0, areaTop, width, areaBottom - areaTop);
     context.clip();
     context.strokeStyle = "rgba(163, 58, 50, 0.32)";
     context.lineWidth = 1;
-    const spacing = major * pixelsPerMeter;
-    const firstX = originX - Math.ceil(originX / spacing) * spacing;
-    for (let x = firstX; x <= width; x += spacing) {
+    const firstX = originX - Math.ceil(originX / gridSpacing) * gridSpacing;
+    for (let x = firstX; x <= width; x += gridSpacing) {
       context.beginPath();
       context.moveTo(Math.round(x) + 0.5, areaTop);
       context.lineTo(Math.round(x) + 0.5, areaBottom);
       context.stroke();
     }
-    const firstY = originY - Math.ceil((originY - areaTop) / spacing) * spacing;
-    for (let y = firstY; y <= areaBottom; y += spacing) {
+    const firstY = originY - Math.ceil((originY - areaTop) / gridSpacing) * gridSpacing;
+    for (let y = firstY; y <= areaBottom; y += gridSpacing) {
       context.beginPath();
       context.moveTo(0, Math.round(y) + 0.5);
       context.lineTo(width, Math.round(y) + 0.5);
@@ -1943,12 +1947,17 @@ function renderMapRuler(displayWidth, displayHeight) {
     context.restore();
   }
 
-  context.font = "900 10px system-ui, sans-serif";
-  context.fillStyle = "rgba(255, 255, 255, 0.85)";
-  roundedRect(context, originX - 6, horizontalY, horizontalEnd - originX + 12, mapRulerThickness, 4);
+  // 数字が図面の線に埋もれないよう、定規の地は白でしっかり塗る。
+  context.font = "900 14px system-ui, sans-serif";
+  context.fillStyle = "rgba(255, 255, 255, 0.96)";
+  context.strokeStyle = "rgba(163, 58, 50, 0.45)";
+  context.lineWidth = 1;
+  roundedRect(context, originX - 6, horizontalY, horizontalEnd - originX + 30, mapRulerThickness, 4);
   context.fill();
-  roundedRect(context, verticalX - 34, originY - 6, 38, verticalEnd - originY + 12, 4);
+  context.stroke();
+  roundedRect(context, verticalX - 50, originY - 8, 54, verticalEnd - originY + 16, 4);
   context.fill();
+  context.stroke();
 
   context.strokeStyle = color;
   context.fillStyle = color;
@@ -1977,8 +1986,10 @@ function renderMapRuler(displayWidth, displayHeight) {
     context.lineTo(x, horizontalY + size);
     context.stroke();
     if (isMajor) {
-      context.textAlign = "left";
-      context.fillText(formatRulerMeters(meters), x + 2, horizontalY + 22);
+      // 数字は目盛りの真下に。0mだけは左端からはみ出さないよう左寄せ。
+      context.textAlign = meters === 0 ? "left" : "center";
+      context.fillStyle = "#7d2a24";
+      context.fillText(formatRulerMeters(meters), meters === 0 ? x - 2 : x, horizontalY + 29);
     }
   }
   for (let i = 0; i <= count(verticalEnd - originY); i += 1) {
@@ -1992,7 +2003,8 @@ function renderMapRuler(displayWidth, displayHeight) {
     context.stroke();
     if (isMajor) {
       context.textAlign = "right";
-      context.fillText(formatRulerMeters(meters), verticalX - 13, y + 11);
+      context.fillStyle = "#7d2a24";
+      context.fillText(formatRulerMeters(meters), verticalX - 14, meters === 0 ? y + 12 : y + 5);
     }
   }
 }
@@ -6260,6 +6272,12 @@ elements.settingImportConcurrency.value = String(appSettings.importConcurrency);
 if (elements.settingMapScaleDisplay) elements.settingMapScaleDisplay.value = appSettings.mapScaleDisplay;
 elements.settingMapScaleDisplay?.addEventListener("change", (event) => {
   appSettings.mapScaleDisplay = event.target.value === "grid" ? "grid" : "ruler";
+  saveAppSettings();
+  renderMap();
+});
+if (elements.settingMapGridSpacing) elements.settingMapGridSpacing.value = appSettings.mapGridSpacing;
+elements.settingMapGridSpacing?.addEventListener("change", (event) => {
+  appSettings.mapGridSpacing = event.target.value === "10" ? "10" : "auto";
   saveAppSettings();
   renderMap();
 });
