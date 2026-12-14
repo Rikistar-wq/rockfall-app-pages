@@ -1886,11 +1886,27 @@ function renderMapScaleBar(displayWidth, displayHeight) {
   elements.mapScaleLine.style.width = length;
   elements.mapScaleLabel.textContent = `${meters}m`;
   bar.hidden = false;
-  if (verticalBar) {
-    elements.mapScaleLineVertical.style.height = length;
-    elements.mapScaleLabelVertical.textContent = `${meters}m`;
-    verticalBar.hidden = false;
+  if (verticalBar) placeVerticalMapScaleBar(verticalBar, meters, pixelsPerMeter, steps);
+}
+
+// 縦の縮尺は右側、見出し(閉じるボタン)の実際の下端より下に置く。見出しの高さは端末で違うため測って決める。
+// 下の操作バーと案内文(画面下から約138px)までに収まらないときは、短いきりのよい長さに切り替える。
+function placeVerticalMapScaleBar(verticalBar, meters, pixelsPerMeter, steps) {
+  const toolbar = elements.mapModal?.querySelector(".map-toolbar");
+  const toolbarBottom = toolbar ? toolbar.getBoundingClientRect().bottom : 56;
+  const top = Math.max(0, Math.round(toolbarBottom + 8));
+  const labelAndPadding = 16;
+  const available = window.innerHeight - 138 - top - labelAndPadding;
+  let verticalMeters = meters;
+  while (verticalMeters * pixelsPerMeter > available) {
+    const smaller = steps.filter((step) => step < verticalMeters);
+    if (!smaller.length) break;
+    verticalMeters = smaller[smaller.length - 1];
   }
+  verticalBar.style.top = `${top}px`;
+  elements.mapScaleLineVertical.style.height = `${Math.max(1, Math.round(verticalMeters * pixelsPerMeter))}px`;
+  elements.mapScaleLabelVertical.textContent = `${verticalMeters}m`;
+  verticalBar.hidden = false;
 }
 
 function cappedMapPixelRatio(width, height, deviceRatio = 1) {
