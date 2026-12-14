@@ -2579,61 +2579,15 @@ body.keypad-hidden .bottom-keypad {
   white-space: nowrap;
 }
 
-/* 図面画面の縮尺(10m基準線から計算、拡大率に合わせて更新) */
-.map-scale-bar {
+/* 図面画面の定規・方眼(10m基準線から計算、app.js renderMapRuler で描く) */
+.map-ruler-canvas {
   position: fixed;
-  left: 14px;
-  /* 下の操作バーと案内文(画面下から約130px)の上 */
-  bottom: calc(138px + env(safe-area-inset-bottom));
-  z-index: 46;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  max-width: calc(100vw - 28px);
-  padding: 4px 8px 6px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.85);
-  box-shadow: 0 2px 8px rgba(23, 33, 29, 0.18);
+  left: 0;
+  top: 0;
+  z-index: 2;
   pointer-events: none;
 }
 
-.map-scale-bar[hidden] {
+.map-ruler-canvas[hidden] {
   display: none;
-}
-
-.map-scale-label {
-  color: #a33a32;
-  font-size: 12px;
-  font-weight: 900;
-  line-height: 1.1;
-}
-
-.map-scale-line {
-  display: block;
-  height: 6px;
-  max-width: 100%;
-  border: 2px solid #a33a32;
-  border-top: 0;
-  box-sizing: border-box;
-}
-
-/* 縦の縮尺は右側(見出し・閉じるボタンの下)に置く */
-.map-scale-bar-vertical {
-  left: auto;
-  right: 14px;
-  /* top は見出しの下端に合わせて app.js で決める */
-  top: 64px;
-  bottom: auto;
-  flex-direction: row;
-  align-items: center;
-  gap: 4px;
-  padding: 6px 6px 6px 8px;
-}
-
-.map-scale-bar-vertical .map-scale-line {
-  width: 6px;
-  max-width: none;
-  border: 2px solid #a33a32;
-  border-left: 0;
 }

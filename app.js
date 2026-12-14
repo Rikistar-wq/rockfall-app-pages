@@ -280,6 +280,7 @@ const elements = {
   settingBackupStep: document.querySelector("#setting-backup-step"),
   settingZipBatchSize: document.querySelector("#setting-zip-batch-size"),
   settingImportConcurrency: document.querySelector("#setting-import-concurrency"),
+  settingMapScaleDisplay: document.querySelector("#setting-map-scale-display"),
   internalFilesPanel: document.querySelector("#internal-files-panel"),
   internalFilesList: document.querySelector("#internal-files-list"),
   mapButton: document.querySelector("#map-button"),
@@ -322,12 +323,7 @@ const elements = {
   mapWorkflowProgress: document.querySelector("#map-workflow-progress"),
   mapWorkflowPrimary: document.querySelector("#map-workflow-primary"),
   mapViewportLock: document.querySelector("#map-viewport-lock"),
-  mapScaleBar: document.querySelector("#map-scale-bar"),
-  mapScaleLabel: document.querySelector("#map-scale-label"),
-  mapScaleLine: document.querySelector("#map-scale-line"),
-  mapScaleBarVertical: document.querySelector("#map-scale-bar-vertical"),
-  mapScaleLabelVertical: document.querySelector("#map-scale-label-vertical"),
-  mapScaleLineVertical: document.querySelector("#map-scale-line-vertical"),
+  mapRulerCanvas: document.querySelector("#map-ruler-canvas"),
   mapNextUnplaced: document.querySelector("#map-next-unplaced"),
   mapWorkflowUndo: document.querySelector("#map-workflow-undo"),
   mapNavMap: document.querySelector("#map-nav-map"),
@@ -368,10 +364,11 @@ function loadAppSettings() {
     return {
       backupStep: [5, 10, 20].includes(Number(saved.backupStep)) ? Number(saved.backupStep) : 10,
       zipBatchSize: [5, 10, 20].includes(Number(saved.zipBatchSize)) ? Number(saved.zipBatchSize) : 10,
-      importConcurrency: [1, 2, 3].includes(Number(saved.importConcurrency)) ? Number(saved.importConcurrency) : 2
+      importConcurrency: [1, 2, 3].includes(Number(saved.importConcurrency)) ? Number(saved.importConcurrency) : 2,
+      mapScaleDisplay: saved.mapScaleDisplay === "grid" ? "grid" : "ruler"
     };
   } catch {
-    return { backupStep: 10, zipBatchSize: 10, importConcurrency: 2 };
+    return { backupStep: 10, zipBatchSize: 10, importConcurrency: 2, mapScaleDisplay: "ruler" };
   }
 }
 
@@ -1825,7 +1822,7 @@ async function drawMapCanvas() {
   const pixelRatio = window.devicePixelRatio || 1;
 
   if (!map) {
-    renderMapScaleBar(0, 0);
+    renderMapRuler(0, 0);
     updateMapPanBounds(false);
     canvas.style.width = `${width}px`;
     canvas.style.height = `${height}px`;
@@ -1858,55 +1855,146 @@ async function drawMapCanvas() {
   context.drawImage(image, 0, 0, displayWidth, displayHeight);
   drawMapHelpers(context, displayWidth, displayHeight);
   drawMapPoints(context, displayWidth, displayHeight, renderPixelRatio);
-  renderMapScaleBar(displayWidth, displayHeight);
+  renderMapRuler(displayWidth, displayHeight);
   if (mapPanNeedsCenter) {
     mapPanNeedsCenter = false;
     requestAnimationFrame(centerMapInViewport);
   }
 }
 
-// 10m基準線の長さから、今の拡大率での縮尺を図面画面の左下(横)と右側(縦)に常に表示する。
-function renderMapScaleBar(displayWidth, displayHeight) {
-  const bar = elements.mapScaleBar;
-  const verticalBar = elements.mapScaleBarVertical;
-  if (!bar) return;
+// 10m基準線から計算した定規を、図面画面の左下(横)と右側(縦)に常に表示する。
+// 設定で「方眼+定規」を選ぶと、定規の目盛りにそろえたうすい方眼も重ねる。
+// 定規と方眼は画面に固定(透明な方眼紙を図面に重ねるイメージ)。拡大・縮小で目盛りの間隔が変わる。
+// 画面に出すだけで、出力するプロット図には入れない。
+const mapRulerBottomOffset = 138; // 下の操作バーと案内文(画面下から約130px)の上
+const mapRulerThickness = 26;
+
+function mapRulerTicks(pixelsPerMeter) {
+  const steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000];
+  const major = steps.find((step) => step * pixelsPerMeter >= 60) || steps[steps.length - 1];
+  const minor = [major / 10, major / 5, major / 2].find((step) => step * pixelsPerMeter >= 5) || major;
+  return { major, minor };
+}
+
+function formatRulerMeters(value) {
+  return `${Number(value.toFixed(2))}m`;
+}
+
+function renderMapRuler(displayWidth, displayHeight) {
+  const canvas = elements.mapRulerCanvas;
+  if (!canvas) return;
   const reference = activeSite?.map?.reference;
   const pixelsPer10m = reference?.start && reference?.end
     ? Math.hypot((reference.end.x - reference.start.x) * displayWidth, (reference.end.y - reference.start.y) * displayHeight)
     : 0;
-  if (!pixelsPer10m) {
-    bar.hidden = true;
-    if (verticalBar) verticalBar.hidden = true;
+  if (!pixelsPer10m || elements.mapModal.hidden) {
+    canvas.hidden = true;
     return;
   }
+  canvas.hidden = false;
   const pixelsPerMeter = pixelsPer10m / 10;
-  const steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
-  const meters = steps.find((step) => step * pixelsPerMeter >= 60) || steps[steps.length - 1];
-  const length = `${Math.max(1, Math.round(meters * pixelsPerMeter))}px`;
-  elements.mapScaleLine.style.width = length;
-  elements.mapScaleLabel.textContent = `${meters}m`;
-  bar.hidden = false;
-  if (verticalBar) placeVerticalMapScaleBar(verticalBar, meters, pixelsPerMeter, steps);
-}
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.round(width * ratio);
+  canvas.height = Math.round(height * ratio);
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
+  const context = canvas.getContext("2d");
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  context.clearRect(0, 0, width, height);
 
-// 縦の縮尺は右側、見出し(閉じるボタン)の実際の下端より下に置く。見出しの高さは端末で違うため測って決める。
-// 下の操作バーと案内文(画面下から約138px)までに収まらないときは、短いきりのよい長さに切り替える。
-function placeVerticalMapScaleBar(verticalBar, meters, pixelsPerMeter, steps) {
-  const toolbar = elements.mapModal?.querySelector(".map-toolbar");
-  const toolbarBottom = toolbar ? toolbar.getBoundingClientRect().bottom : 56;
-  const top = Math.max(0, Math.round(toolbarBottom + 8));
-  const labelAndPadding = 16;
-  const available = window.innerHeight - 138 - top - labelAndPadding;
-  let verticalMeters = meters;
-  while (verticalMeters * pixelsPerMeter > available) {
-    const smaller = steps.filter((step) => step < verticalMeters);
-    if (!smaller.length) break;
-    verticalMeters = smaller[smaller.length - 1];
+  // 見出し(閉じるボタン)の高さは端末で違うので実際に測る。
+  const toolbar = elements.mapModal.querySelector(".map-toolbar");
+  const areaTop = Math.round((toolbar ? toolbar.getBoundingClientRect().bottom : 56) + 6);
+  const areaBottom = height - mapRulerBottomOffset;
+  const horizontalY = areaBottom - mapRulerThickness; // 横の定規の線(上端)
+  const originX = 10;
+  const verticalX = width - 18; // 縦の定規の線(右端)
+  const originY = areaTop + 8;
+  const horizontalEnd = verticalX - 40;
+  const verticalEnd = horizontalY - 8;
+  if (horizontalEnd <= originX || verticalEnd <= originY) return;
+  const { major, minor } = mapRulerTicks(pixelsPerMeter);
+  const color = "#a33a32";
+
+  if (appSettings.mapScaleDisplay === "grid") {
+    context.save();
+    context.beginPath();
+    context.rect(0, areaTop, width, areaBottom - areaTop);
+    context.clip();
+    context.strokeStyle = "rgba(163, 58, 50, 0.32)";
+    context.lineWidth = 1;
+    const spacing = major * pixelsPerMeter;
+    const firstX = originX - Math.ceil(originX / spacing) * spacing;
+    for (let x = firstX; x <= width; x += spacing) {
+      context.beginPath();
+      context.moveTo(Math.round(x) + 0.5, areaTop);
+      context.lineTo(Math.round(x) + 0.5, areaBottom);
+      context.stroke();
+    }
+    const firstY = originY - Math.ceil((originY - areaTop) / spacing) * spacing;
+    for (let y = firstY; y <= areaBottom; y += spacing) {
+      context.beginPath();
+      context.moveTo(0, Math.round(y) + 0.5);
+      context.lineTo(width, Math.round(y) + 0.5);
+      context.stroke();
+    }
+    context.restore();
   }
-  verticalBar.style.top = `${top}px`;
-  elements.mapScaleLineVertical.style.height = `${Math.max(1, Math.round(verticalMeters * pixelsPerMeter))}px`;
-  elements.mapScaleLabelVertical.textContent = `${verticalMeters}m`;
-  verticalBar.hidden = false;
+
+  context.font = "900 10px system-ui, sans-serif";
+  context.fillStyle = "rgba(255, 255, 255, 0.85)";
+  roundedRect(context, originX - 6, horizontalY, horizontalEnd - originX + 12, mapRulerThickness, 4);
+  context.fill();
+  roundedRect(context, verticalX - 34, originY - 6, 38, verticalEnd - originY + 12, 4);
+  context.fill();
+
+  context.strokeStyle = color;
+  context.fillStyle = color;
+  context.lineWidth = 2;
+  context.beginPath();
+  context.moveTo(originX, horizontalY);
+  context.lineTo(horizontalEnd, horizontalY);
+  context.moveTo(verticalX, originY);
+  context.lineTo(verticalX, verticalEnd);
+  context.stroke();
+
+  const count = (length) => Math.floor(length / (minor * pixelsPerMeter) + 1e-6);
+  const tickSize = (meters) => {
+    const isMajor = Math.abs(meters / major - Math.round(meters / major)) < 1e-6;
+    const isMid = Math.abs(meters / (major / 2) - Math.round(meters / (major / 2))) < 1e-6;
+    return { isMajor, size: isMajor ? 11 : isMid ? 7 : 4 };
+  };
+  context.textBaseline = "alphabetic";
+  for (let i = 0; i <= count(horizontalEnd - originX); i += 1) {
+    const meters = i * minor;
+    const x = originX + meters * pixelsPerMeter;
+    const { isMajor, size } = tickSize(meters);
+    context.lineWidth = isMajor ? 2 : 1;
+    context.beginPath();
+    context.moveTo(x, horizontalY);
+    context.lineTo(x, horizontalY + size);
+    context.stroke();
+    if (isMajor) {
+      context.textAlign = "left";
+      context.fillText(formatRulerMeters(meters), x + 2, horizontalY + 22);
+    }
+  }
+  for (let i = 0; i <= count(verticalEnd - originY); i += 1) {
+    const meters = i * minor;
+    const y = originY + meters * pixelsPerMeter;
+    const { isMajor, size } = tickSize(meters);
+    context.lineWidth = isMajor ? 2 : 1;
+    context.beginPath();
+    context.moveTo(verticalX - size, y);
+    context.lineTo(verticalX, y);
+    context.stroke();
+    if (isMajor) {
+      context.textAlign = "right";
+      context.fillText(formatRulerMeters(meters), verticalX - 13, y + 11);
+    }
+  }
 }
 
 function cappedMapPixelRatio(width, height, deviceRatio = 1) {
@@ -6169,6 +6257,12 @@ elements.changeMap?.addEventListener("click", requestMapFileSelection);
 elements.settingBackupStep.value = String(appSettings.backupStep);
 elements.settingZipBatchSize.value = String(appSettings.zipBatchSize);
 elements.settingImportConcurrency.value = String(appSettings.importConcurrency);
+if (elements.settingMapScaleDisplay) elements.settingMapScaleDisplay.value = appSettings.mapScaleDisplay;
+elements.settingMapScaleDisplay?.addEventListener("change", (event) => {
+  appSettings.mapScaleDisplay = event.target.value === "grid" ? "grid" : "ruler";
+  saveAppSettings();
+  renderMap();
+});
 elements.settingBackupStep.addEventListener("change", (event) => {
   appSettings.backupStep = Number(event.target.value);
   saveAppSettings();
