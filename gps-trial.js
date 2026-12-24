@@ -1,5 +1,7 @@
 // GPSで歩いたルートを地図と平面図に重ねる画面の試作。設定画面の「GPS試作を試す」からだけ開く。
-// ルートはメモリ上にだけ置き、閉じると消す。本番の記録・図面・保存処理には触れない(図面と落石位置は読むだけ)。
+// 本番の記録・図面・保存処理には触れない(図面と落石位置は読むだけ)。
+// ルートは専用の IndexedDB に現場ごとに自動保存する。Androidアプリでは RouteRecorder プラグインが
+// 画面を消しても記録を続け、1点ごとに端末のファイルへ書く。Web版は画面をつけている間だけ記録できる。
 // 平面図の位置合わせだけは、現地でやり直さずに済むよう専用のキーで端末に残す(バックアップ・出力には入らない)。
 ;(() => {
   const tileSize = 256;
@@ -41,6 +43,12 @@
   let startedAt = 0;
   let watchId = null;
   let clockTimer = 0;
+  // 保存中のルート { id, siteId, siteName }。native はアプリ側で記録中かどうか
+  let route = null;
+  let starting = false;
+  let native = null;
+  let lastSavedAt = 0;
+  let routesOpen = false;
   let wakeLock = null;
   let drawFrame = 0;
   let pointers = new Map();
@@ -73,6 +81,120 @@
     return 12742000 * Math.asin(Math.min(1, Math.sqrt(h)));
   };
   const metersPerWorldPixel = (lat) => (156543.03392 * Math.cos((lat * Math.PI) / 180)) / 2 ** worldZoom;
+
+  // ---- ルートの保存 ----
+  function routeStore(mode, work) {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open("rockfall-routes-trial", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("routes", { keyPath: "id" });
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const transaction = db.transaction("routes", mode);
+        const result = work(transaction.objectStore("routes"));
+        transaction.oncomplete = () => { db.close(); resolve(result?.result); };
+        transaction.onabort = transaction.onerror = () => { db.close(); reject(transaction.error); };
+      };
+    });
+  }
+
+  async function saveRoute() {
+    if (!route || !track.length) return true;
+    lastSavedAt = Date.now();
+    const entry = {
+      ...route, startedAt: track[0].time, updatedAt: Date.now(), ms: elapsedMs(), meters: trackLength(),
+      points: track.map((point) => [point.lat, point.lon, point.accuracy, point.time, point.gap ? 1 : 0])
+    };
+    try {
+      await routeStore("readwrite", (store) => store.put(entry));
+      return true;
+    } catch (error) {
+      console.warn("route save failed", error);
+      return false;
+    }
+  }
+
+  function adoptRoute(saved, count = saved.points.length) {
+    route = { id: saved.id, siteId: saved.siteId, siteName: saved.siteName };
+    track = saved.points.slice(0, count).map(([lat, lon, accuracy, time, gap]) => ({ lat, lon, accuracy, time, gap: Boolean(gap) }));
+    recordedMs = saved.ms;
+  }
+
+  function resetRoute() {
+    route = null;
+    track = [];
+    recordedMs = 0;
+    resumed = false;
+  }
+
+  const recorder = () => window.Capacitor?.Plugins?.RouteRecorder || null;
+
+  // アプリ側が書いた行のうち、まだ読んでいない分をルートに足す
+  function syncNative() {
+    if (!native) return Promise.resolve();
+    const session = native;
+    session.reading ||= (async () => {
+      try {
+        const result = await recorder().read({ offset: session.offset });
+        session.offset = result.offset;
+        session.alive = result.recording;
+        session.error = result.error;
+        for (const line of result.data.split("\n")) if (line) consumeNative(session, JSON.parse(line));
+      } finally {
+        session.reading = null;
+      }
+    })();
+    return session.reading;
+  }
+
+  function consumeNative(session, line) {
+    if (line.k === "seg") {
+      closeSegment(session, session.lastAt);
+      session.segment = session.lastAt = startedAt = line.t;
+      resumed = track.length > 0;
+    } else if (line.k === "p") {
+      session.lastAt = line.t;
+      addTrackPoint({ lat: line.a, lon: line.o, accuracy: line.c, time: line.t });
+    } else if (line.k === "end") {
+      closeSegment(session, line.t);
+    }
+  }
+
+  function closeSegment(session, endedAt) {
+    if (session.segment) recordedMs += Math.max(0, endedAt - session.segment);
+    session.segment = 0;
+  }
+
+  // アプリが閉じられた・落ちたあとに、アプリ側のファイルからルートを組み立て直す。記録中なら引き継ぐ
+  let recovering = null;
+  function recoverNative() {
+    recovering ||= readLeftover().finally(() => { recovering = null; });
+    return recovering;
+  }
+
+  async function readLeftover() {
+    if (!recorder() || recording || starting) return;
+    const { data } = await recorder().read({ offset: 0 });
+    if (!data) return;
+    const meta = JSON.parse(data.slice(0, data.indexOf("\n")));
+    const saved = await routeStore("readonly", (store) => store.get(meta.routeId)).catch(() => null);
+    resetRoute();
+    if (saved) adoptRoute(saved, meta.base);
+    route = { id: meta.routeId, siteId: meta.siteId, siteName: meta.siteName };
+    recordedMs = meta.baseMs;
+    native = { offset: 0, segment: 0, lastAt: 0 };
+    await syncNative();
+    if (native.alive) {
+      recording = true;
+      startClock();
+      saveRoute();
+      return;
+    }
+    closeSegment(native, native.lastAt);
+    native = null;
+    if (await saveRoute()) await recorder().clear();
+    resetRoute();
+  }
 
   function readAlignStore() {
     try {
@@ -182,7 +304,7 @@
   }
 
   const trackLength = () => track.reduce((total, point, index) => total + (index ? distance(track[index - 1], point) : 0), 0);
-  const elapsedMs = () => recordedMs + (recording ? Date.now() - startedAt : 0);
+  const elapsedMs = () => recordedMs + (recording && (!native || native.segment) ? Date.now() - startedAt : 0);
 
   function build() {
     root = document.createElement("div");
@@ -199,6 +321,7 @@
         <button data-gps="locate" type="button">現在地</button>
         <button data-gps="toPlan" type="button">図面へ</button>
         <button data-gps="layersButton" type="button">表示</button>
+        <button data-gps="routesButton" type="button">ルート</button>
       </div>
       <div class="gps-trial-layers" data-gps="layers">
         <label><input type="checkbox" data-layer="plan">平面図</label>
@@ -216,9 +339,28 @@
         <div class="gps-trial-actions gps-trial-choices" data-gps="northChoices"><button data-gps="northUp" type="button">図面の上が北</button><button data-gps="northUnknown" type="button">北が分からない</button></div>
         <div class="gps-trial-actions" data-gps="alignActions"><button data-gps="alignBack" type="button"></button><button data-gps="alignMain" type="button"></button></div>
       </div>`;
+    root.insertAdjacentHTML("beforeend", `
+      <div class="gps-trial-routes" data-gps="routes">
+        <div class="gps-trial-head"><div><strong>保存したルート</strong><small data-gps="routesSite"></small></div><button data-gps="routesClose" type="button">戻る</button></div>
+        <div class="gps-trial-route-list" data-gps="routeList"></div>
+        <button data-gps="routeNew" type="button">新しいルートにする</button>
+      </div>`);
     document.body.append(root);
     ui = Object.fromEntries([...root.querySelectorAll("[data-gps]")].map((element) => [element.dataset.gps, element]));
     ui.close.addEventListener("click", close);
+    ui.routesButton.addEventListener("click", showRoutes);
+    ui.routesClose.addEventListener("click", closeRoutes);
+    ui.routeNew.addEventListener("click", () => {
+      if (sample) clearSample();
+      resetRoute();
+      closeRoutes();
+      setMessage("「記録を始める」を押すと、新しいルートを記録します。");
+    });
+    ui.routeList.addEventListener("click", (event) => {
+      const button = event.target.closest("button");
+      if (button?.dataset.open) openRoute(button.dataset.open);
+      else if (button?.dataset.remove) removeRoute(button.dataset.remove);
+    });
     ui.alignStart.addEventListener("click", startAlign);
     ui.here.addEventListener("click", startHere);
     ui.northUp.addEventListener("click", () => setNorth({ dx: 0, dy: -1 }));
@@ -273,37 +415,50 @@
     if (isOpen) return;
     if (!root) build();
     isOpen = true;
-    track = [];
     current = null;
-    sample = false;
-    recordedMs = 0;
     follow = true;
     layersOpen = false;
+    routesOpen = false;
     aligning = null;
+    noticeUntil = 0;
+    if (!recording && !starting) {
+      sample = false;
+      resetRoute();
+    }
     root.hidden = false;
     setMessage("現在地を調べています…");
-    startWatch();
+    if (watchId === null) startWatch();
     render();
+    try {
+      await recoverNative();
+    } catch (error) {
+      console.warn("route recovery failed", error);
+    }
     try {
       await loadPlan();
     } catch {
       plan = null;
     }
+    if (!isOpen) return;
     if (align && !current) showWholePlan();
     render();
   }
 
+  // 記録中に閉じても記録は続ける(記帳や写真に戻れるように)。止めるのは「記録を止める」だけ
   function close() {
-    if (track.length > 1 && !sample && !window.confirm("試作のため、記録したルートは残りません。終了しますか？")) return;
     cancelMeasure();
     aligning = null;
-    if (recording) stopRecording();
-    if (watchId !== null) navigator.geolocation.clearWatch(watchId);
-    watchId = null;
     isOpen = false;
+    if (watchId !== null && (!recording || native)) {
+      navigator.geolocation.clearWatch(watchId);
+      watchId = null;
+    }
+    if (!recording && !starting) {
+      sample = false;
+      resetRoute();
+    }
     plan = null;
     align = null;
-    track = [];
     current = null;
     pointers.clear();
     pinch = null;
@@ -324,11 +479,11 @@
   }
 
   function onPositionError(error) {
-    if (!isOpen || sample) return;
+    if (sample || (!isOpen && !recording)) return;
     if (error.code === 1) {
       if (watchId !== null) navigator.geolocation.clearWatch(watchId);
       watchId = null;
-      if (recording) stopRecording();
+      if (recording && !native) stopRecording();
       cancelMeasure();
       render();
       setMessage("位置情報の使用が許可されていません。端末の設定で「落石調査」に位置情報を許可してください。");
@@ -340,11 +495,12 @@
   }
 
   function onPosition(position) {
-    if (!isOpen) return;
+    if (!isOpen && !recording) return;
     const point = { lat: position.coords.latitude, lon: position.coords.longitude, accuracy: position.coords.accuracy, time: Date.now() };
     const first = !current;
     current = point;
-    if (recording) addTrackPoint(point);
+    if (recording && !native) addTrackPoint(point);
+    if (!isOpen) return;
     if (measure && point.accuracy <= maxAccuracy) measure.samples.push(point);
     if (sample) return;
     if (aligning) {
@@ -378,7 +534,8 @@
   }
 
   function recordingMessage() {
-    return align ? "記録中。測点など分かる場所で「今ここ」を押すと、ルートを直します。画面を消すと止まります。" : "記録中。画面を消すと記録が止まります。";
+    const screen = native ? "画面を消しても続きます。" : "画面を消すと止まるので、つけたままにしてください。";
+    return `記録中。${screen}${align ? "測点など分かる場所で「今ここ」を押すと、ルートを直します。" : ""}`;
   }
 
   // しばらく次の案内で上書きしない
@@ -388,28 +545,191 @@
   }
 
   async function startRecording() {
+    if (recording || starting) return;
     if (sample) clearSample();
     if (watchId === null) startWatch();
-    // 止めていた間は歩いた道が分からないので、つなぎ目を点線にする
-    resumed = track.length > 0;
-    recording = true;
-    startedAt = Date.now();
+    route ||= { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, siteId: activeSiteId, siteName: activeSite?.name || "" };
     follow = true;
-    if (current && Date.now() - current.time < 10000) addTrackPoint({ ...current, time: Date.now() });
-    clockTimer = setInterval(renderStats, 1000);
-    setMessage(recordingMessage());
+    let problem = "";
+    if (recorder()) {
+      starting = true;
+      render();
+      problem = await startNative();
+      starting = false;
+      if (problem === "stop") {
+        render();
+        return;
+      }
+    }
+    if (!native) {
+      // 止めていた間は歩いた道が分からないので、つなぎ目を点線にする
+      resumed = track.length > 0;
+      startedAt = Date.now();
+      recording = true;
+      if (current && Date.now() - current.time < 10000) addTrackPoint({ ...current, time: Date.now() });
+      keepScreenOn();
+    }
+    startClock();
+    if (problem) notice(problem);
+    else if (Date.now() >= noticeUntil) setMessage(recordingMessage());
     render();
-    keepScreenOn();
   }
 
-  function stopRecording() {
-    recordedMs = elapsedMs();
+  // 戻り値: 空=始められた、"stop"=始めない、文=画面をつけている間だけの記録に切り替える理由
+  async function startNative() {
+    try {
+      await recorder().start({ routeId: route.id, siteId: route.siteId, siteName: route.siteName, base: track.length, baseMs: Math.round(recordedMs) });
+    } catch (error) {
+      if (error?.code === "NO_LOCATION") {
+        window.alert("端末の設定で「落石調査」に「正確な位置」を許可してください。");
+        return "stop";
+      }
+      if (error?.code === "GPS_OFF") {
+        window.alert("端末の位置情報(GPS)が切れています。オンにしてから記録を始めてください。");
+        return "stop";
+      }
+      return "画面を消したときの記録を使えません。記録中は画面をつけたままにしてください。";
+    }
+    startedAt = Date.now();
+    recording = true;
+    native = { offset: 0, segment: 0, lastAt: 0 };
+    // 通知の表示まで少しかかるので、動き出したことを確かめる
+    for (let i = 0; i < 20; i += 1) {
+      await syncNative().catch(() => {});
+      if (native.alive) return "";
+      if (native.error) break;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    await recorder().stop().catch(() => {});
+    native = null;
     recording = false;
+    return "画面を消したときの記録を始められませんでした。記録中は画面をつけたままにしてください。";
+  }
+
+  function startClock() {
     clearInterval(clockTimer);
+    clockTimer = setInterval(tickRecording, 1000);
+    updateEntry();
+  }
+
+  async function tickRecording() {
+    if (native) {
+      const before = track.length;
+      await syncNative().catch(() => {});
+      if (!recording) return;
+      if (native && !native.alive) {
+        // 端末の都合でアプリ側の記録が止まった。そこまでのルートを残して知らせる
+        await stopRecording();
+        notice("端末の都合で記録が止まりました。ここまでのルートは保存しました。");
+        return;
+      }
+      if (track.length !== before) requestDraw();
+    }
+    if (isOpen) renderStats();
+    if (Date.now() - lastSavedAt > 15000) saveRoute();
+  }
+
+  async function stopRecording() {
+    if (!recording || starting) return;
+    if (native) {
+      starting = true;
+      render();
+      try {
+        await recorder().stop();
+        await syncNative();
+        // 読みかけと重なったときに備え、最後の行まで読む
+        await syncNative();
+        closeSegment(native, native.lastAt);
+      } catch (error) {
+        console.warn("route stop failed", error);
+      }
+      starting = false;
+    } else {
+      recordedMs = elapsedMs();
+    }
+    const wasNative = Boolean(native);
+    recording = false;
+    native = null;
+    clearInterval(clockTimer);
+    updateEntry();
     wakeLock?.release?.().catch(() => {});
     wakeLock = null;
-    setMessage("記録を止めました。");
+    if (isOpen) render();
+    const kept = track.length > 0;
+    const saved = await saveRoute();
+    // 保存できなければアプリ側のファイルを残し、次に開いたときに組み立て直す
+    if (wasNative && saved) await recorder().clear().catch(() => {});
+    setMessage(!kept ? "記録を止めました。GPSを受信できなかったため、ルートはありません。" : saved ? "記録を止め、ルートを保存しました。「ルート」からいつでも見られます。" : "記録を止めましたが、保存できませんでした。端末の空きを確かめてください。");
+    if (isOpen) render();
+    else resetRoute();
+  }
+
+  function updateEntry() {
+    const button = document.querySelector("#open-gps-trial");
+    if (button) button.textContent = recording ? "GPS試作（ルート記録中）" : "GPS試作を試す";
+  }
+
+  // ---- ルートの一覧 ----
+  async function showRoutes() {
+    routesOpen = true;
+    layersOpen = false;
+    ui.routesSite.textContent = activeSite?.name || "";
+    ui.routeList.textContent = "読み込んでいます…";
     render();
+    let list = [];
+    try {
+      list = (await routeStore("readonly", (store) => store.getAll())).filter((item) => item.siteId === activeSiteId).sort((a, b) => b.startedAt - a.startedAt);
+    } catch {
+      ui.routeList.textContent = "ルートを読み込めませんでした。";
+      return;
+    }
+    if (!list.length) {
+      ui.routeList.textContent = "この現場のルートはまだありません。";
+      return;
+    }
+    ui.routeList.innerHTML = list.map((item) => {
+      const date = new Date(item.startedAt);
+      const label = `${date.getMonth() + 1}/${date.getDate()} ${date.getHours()}:${String(date.getMinutes()).padStart(2, "0")}`;
+      return `<div class="${item.id === route?.id ? "selected" : ""}"><button type="button" data-open="${item.id}"><strong>${label}</strong><span>${formatMeters(item.meters)}　${formatTime(item.ms)}</span></button><button type="button" data-remove="${item.id}">消す</button></div>`;
+    }).join("");
+  }
+
+  function closeRoutes() {
+    routesOpen = false;
+    render();
+  }
+
+  async function openRoute(id) {
+    const saved = await routeStore("readonly", (store) => store.get(id)).catch(() => null);
+    if (!saved || recording) return;
+    if (sample) clearSample();
+    adoptRoute(saved);
+    follow = false;
+    showWholeTrack();
+    closeRoutes();
+    notice("保存したルートです。「続きを記録」で、この先を足せます。");
+  }
+
+  async function removeRoute(id) {
+    if (!window.confirm("このルートを消しますか？ 元に戻せません。")) return;
+    try {
+      await routeStore("readwrite", (store) => store.delete(id));
+    } catch {
+      window.alert("消せませんでした。");
+      return;
+    }
+    if (route?.id === id) resetRoute();
+    showRoutes();
+  }
+
+  function showWholeTrack() {
+    const spots = track.map((point) => project(point.lat, point.lon, worldZoom));
+    const left = Math.min(...spots.map((spot) => spot.x));
+    const right = Math.max(...spots.map((spot) => spot.x));
+    const top = Math.min(...spots.map((spot) => spot.y));
+    const bottom = Math.max(...spots.map((spot) => spot.y));
+    const fit = Math.min((ui.canvas.clientWidth * 0.7) / Math.max(1, right - left), (ui.canvas.clientHeight * 0.4) / Math.max(1, bottom - top));
+    view = { ...unproject((left + right) / 2, (top + bottom) / 2, worldZoom), zoom: Math.max(4, Math.min(19, worldZoom + Math.log2(fit))) };
   }
 
   async function keepScreenOn() {
@@ -423,7 +743,7 @@
   // 歩かなくても見え方を確かめられるよう、架空のルートを出す
   function showSample() {
     if (recording) return;
-    if (track.length > 1 && !sample && !window.confirm("記録したルートを消して、見本を表示しますか？")) return;
+    resetRoute();
     sample = true;
     follow = false;
     const now = Date.now();
@@ -455,8 +775,7 @@
 
   function clearSample() {
     sample = false;
-    track = [];
-    recordedMs = 0;
+    resetRoute();
     align = storedAlign();
     if (current) view.zoom = align ? 18 : 16;
   }
@@ -647,9 +966,9 @@
     align = solveAlign([point], north);
     aligning = null;
     view.zoom = 19;
-    if (!recording) startRecording();
     follow = true;
     moveToCurrent();
+    if (!recording) startRecording();
     notice(`ここから記録を始めました。測点など分かる場所に着いたら「今ここ」を押すと、向きとルートを直します。${saved ? "" : "（端末の空きがなく、位置合わせは保存できませんでした）"}`);
     render();
   }
@@ -970,6 +1289,15 @@
     context.fillText(label, at.x + 13, at.y);
   }
 
+  function formatMeters(length) {
+    return length >= 1000 ? `${(length / 1000).toFixed(2)}km` : `${Math.round(length)}m`;
+  }
+
+  function formatTime(ms) {
+    const minutes = Math.floor(ms / 60000);
+    return `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
+  }
+
   function renderStats() {
     if (measure) {
       const seconds = Math.min(measure.ms, Date.now() - measure.startedAt) / 1000;
@@ -979,9 +1307,8 @@
     ui.distance.parentElement.hidden = ui.time.parentElement.hidden = Boolean(aligning);
     const length = trackLength();
     const ms = sample ? track[track.length - 1].time - track[0].time : elapsedMs();
-    const minutes = Math.floor(ms / 60000);
-    ui.distance.textContent = length >= 1000 ? `${(length / 1000).toFixed(2)}km` : `${Math.round(length)}m`;
-    ui.time.textContent = `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
+    ui.distance.textContent = formatMeters(length);
+    ui.time.textContent = formatTime(ms);
     ui.accuracy.textContent = sample ? "－" : current ? `約${Math.round(current.accuracy)}m` : "受信中";
   }
 
@@ -990,7 +1317,11 @@
     ui.styles.innerHTML = styles.map(({ id, label }) => `<button type="button" data-style="${id}" class="${id === style ? "selected" : ""}">${label}</button>`).join("");
     ui.record.textContent = recording ? "記録を止める" : track.length > 1 && !sample ? "続きを記録" : "記録を始める";
     ui.record.classList.toggle("recording", recording);
-    ui.sample.hidden = recording;
+    ui.record.disabled = starting;
+    ui.close.textContent = recording ? "閉じる" : "終了";
+    ui.routes.hidden = !routesOpen;
+    ui.routesButton.hidden = Boolean(aligning) || recording || starting;
+    ui.sample.hidden = recording || starting;
     ui.locate.classList.toggle("selected", follow && !sample);
     const mode = aligning?.mode;
     const count = mode === "two" ? aligning.points.length : 0;
@@ -998,7 +1329,7 @@
     ui.title.textContent = aligning ? names[mode] || (count === 2 ? "位置合わせ　確認" : `位置合わせ　${count + 1}点目 / 2点`) : align ? "平面図 + 地図（試作）" : "GPSルート（試作）";
     ui.subtitle.textContent = aligning
       ? (activeSite?.mapPages?.length > 1 ? `${currentMapSheet()}ページの図面` : ["south", "north"].includes(mode) ? "図面1枚につき1回だけです" : "図面の場所に、実際に立って記録します")
-      : navigator.onLine ? "ルートは残りません" : `圏外：地図は出ません${align ? "（平面図とGPSは使えます）" : ""}`;
+      : navigator.onLine ? "ルートは端末に自動で保存します" : `圏外：地図は出ません${align ? "（平面図とGPSは使えます）" : ""}`;
     ui.styles.hidden = Boolean(aligning);
     ui.credit.hidden = Boolean(aligning) || style === "none";
     ui.locate.hidden = Boolean(aligning);
@@ -1014,7 +1345,7 @@
     ui.here.hidden = !align || sample;
     ui.mainActions.hidden = Boolean(aligning);
     ui.alignActions.hidden = !aligning;
-    ui.alignStart.hidden = recording || !plan;
+    ui.alignStart.hidden = recording || starting || !plan;
     ui.alignStart.textContent = align && !sample ? "位置合わせをやり直す" : "平面図を重ねる";
     ui.alignBack.textContent = measure ? "測定をやめる" : count ? "1点目からやり直す" : ["north", "start"].includes(mode) ? "戻る" : "やめる";
     ui.alignMain.textContent = count === 2 ? "この位置で重ねる" : { south: "根もとを決定", north: "矢印の先を決定", start: "ここから開始", here: "今ここ" }[mode] || "この場所で記録";
@@ -1024,7 +1355,12 @@
   }
 
   document.addEventListener("visibilitychange", () => {
-    if (isOpen && recording && !document.hidden) keepScreenOn();
+    if (!recording) return;
+    if (document.hidden) saveRoute();
+    else if (native) tickRecording();
+    else if (isOpen) keepScreenOn();
   });
+  // 記録中にアプリの画面だけ閉じられていたら、開き直したときに続きを表示する
+  recoverNative().then(() => { if (recording) open(); }).catch((error) => console.warn("route recovery failed", error));
   document.querySelector("#open-gps-trial")?.addEventListener("click", open);
 })();
