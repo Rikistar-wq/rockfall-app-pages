@@ -11,7 +11,7 @@
     <link rel="manifest" href="manifest.webmanifest">
     <link rel="icon" href="icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="icon.svg">
-    <link rel="stylesheet" href="styles.css?v=62-field-first-52">
+    <link rel="stylesheet" href="styles.css?v=62-field-first-53">
     <style>
       .map-crosshair {
         position: fixed !important;
@@ -59,6 +59,10 @@
               <button type="button" id="home-photo" onclick="window.rockfallNavigate?.('photo')"><strong>写真</strong><small>撮影する</small></button>
             </div>
           </section>
+          <button class="home-menu-card" id="open-gps-trial" type="button">
+            <span class="home-menu-icon">◎</span>
+            <span><strong>GPSルート確認</strong><small id="gps-entry-status">地図と平面図に歩いたルートを重ねる</small></span>
+          </button>
           <button class="home-menu-card" id="home-output" type="button" onclick="window.rockfallNavigate?.('output')">
             <span class="home-menu-icon">⇧</span>
             <span><strong>確認・出力</strong><small>ZIP・Excel・提出データ</small></span>
@@ -263,7 +267,8 @@
           <div><dt><label for="setting-import-concurrency">ZIP取込速度</label></dt><dd><select id="setting-import-concurrency"><option value="1">安定</option><option value="2">標準</option><option value="3">高速</option></select></dd></div>
           <div><dt><label for="setting-map-scale-display">図面の縮尺</label></dt><dd><select id="setting-map-scale-display"><option value="ruler">定規</option><option value="grid">方眼+定規</option><option value="gridOnly">方眼のみ</option></select></dd></div>
           <div><dt><label for="setting-map-grid-spacing">方眼のマス</label></dt><dd><select id="setting-map-grid-spacing"><option value="auto">拡大に合わせて変える</option><option value="10">10m固定</option></select></dd></div>
-          <div><dt><label for="setting-camera-confirm-seconds">撮影の確認時間（試作用）</label></dt><dd><select id="setting-camera-confirm-seconds"><option value="0">確認なし</option><option value="1">1秒</option><option value="2">2秒</option><option value="3">3秒</option><option value="5">5秒</option><option value="10">10秒</option></select></dd></div>
+          <div><dt><label for="setting-camera-confirm-seconds">撮影の確認時間</label></dt><dd><select id="setting-camera-confirm-seconds"><option value="0">確認なし</option><option value="1">1秒</option><option value="2">2秒</option><option value="3">3秒</option><option value="5">5秒</option><option value="10">10秒</option></select></dd></div>
+          <div><dt><label for="setting-camera-full-multiple">全景の撮り方</label></dt><dd><select id="setting-camera-full-multiple"><option value="single">1枚</option><option value="multiple">最初から複数枚</option></select></dd></div>
           <div><dt>合成フォルダ</dt><dd>合成用</dd></div>
           <div><dt>起動時</dt><dd>前回現場</dd></div>
           <div><dt>バージョン</dt><dd>v62.33 写真帳条件欄整理</dd></div>
@@ -278,8 +283,6 @@
         <div class="settings-actions">
           <button class="small-button neutral-button" id="site-button" type="button">現場を選択・変更</button>
           <button class="small-button neutral-button" id="change-map" type="button">図面を設定・変更</button>
-          <button class="small-button neutral-button" id="open-camera-trial" type="button">カメラ試作を試す</button>
-          <button class="small-button neutral-button" id="open-gps-trial" type="button">GPS試作を試す</button>
           <button class="small-button neutral-button" id="backup-site" type="button">バックアップ</button>
           <button class="small-button neutral-button" id="import-csv-site" type="button">CSV取込</button>
           <button class="small-button neutral-button" id="import-site-zip" type="button">現場ZIP一式取込</button>
@@ -516,11 +519,11 @@
 
       if (new URLSearchParams(location.search).has("debug")) showLocalDebug("local page boot");
     </script>
-    <script src="app.js?v=62-field-first-60"></script>
+    <script src="app.js?v=62-field-first-61"></script>
     <script src="patch-v41.js?v=62-field-first-37"></script>
-    <script src="tutorial.js?v=62-field-first-10"></script>
-    <script src="camera-trial.js?v=62-field-first-2"></script>
-    <script src="gps-trial.js?v=62-field-first-3"></script>
+    <script src="tutorial.js?v=62-field-first-11"></script>
+    <script src="app-camera.js?v=62-field-first-3"></script>
+    <script src="gps-trial.js?v=62-field-first-4"></script>
     <script>
       (() => {
         // app.js の描画・タップ判定を同じ実装に固定する。以下は旧版読込失敗時だけのフォールバック。

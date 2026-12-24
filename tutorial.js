@@ -4,7 +4,7 @@
   if (window.__rockfallTutorial) return;
 
   const stateKey = "rockfall-tutorial-v1";
-  const stepsVersion = 4;
+  const stepsVersion = 5;
   const practiceSiteName = "練習現場(使い方)";
   const practicePhotoRoot = "RockfallPhotos/練習";
 
@@ -261,7 +261,7 @@
     ...tour("写真", "photo", [
       [".photo-head", "これが写真の画面です。上には、この落石の写真の枚数・未撮影の写真・状況写真の枚数が表示されます。"],
       [".photo-actions", "「落石一覧」「状況一覧」で撮った写真の一覧を開きます。写真の確認や削除ができます。"],
-      ["#photo-status-grid", "基本撮影です。全景・縦横・奥行きのボタンを押すとカメラが起動し、撮影するとすぐ保存されます。撮り直すと同じ種類の写真が置き換わります。"],
+      ["#photo-status-grid", "基本撮影です。全景・縦横・奥行きのボタンを押すとカメラが開き、撮影すると自動で保存されます。撮り直すと同じ種類の写真が置き換わります。"],
       ["#situation-photo", "状況写真は落石とは別に、A・B・C…の記号で保存します。ボタンには次の記号が表示されます。"],
       [".photo-capture-column.secondary", "左の列は複数・追加の撮影です。全景を何枚も撮る(合成用として保存)、合成用を1枚追加、状況写真をA-1・A-2のように続けて撮る、ができます。"],
       ["#photo-folder-note", "写真の保存先とファイル名の決まりです。写真の名前は自動で付きます。"]
@@ -271,27 +271,17 @@
       screen: "photo",
       targets: ["#photo-status-grid"],
       press: '[data-photo-status-kind="full"]',
-      text: "No.1の写真を3枚撮ります。まず矢印の「全景」を押して、カメラで撮影してください。練習の写真は練習用の場所に保存され、終了時に消えます。(PCでは撮影できないので「次へ」を押してください)",
+      allow: ["#photo-status-grid"],
+      text: "No.1の写真を3枚撮ります。矢印の「全景」を押すとカメラが開きます。下の丸いボタンか【音量＋】で撮ると自動で保存され、全景→縦横→奥行の順に進みます。3枚撮れたら右上の「終了」を押してください。練習の写真は終了時に消えます。(PCでは撮影できないので「次へ」を押してください)",
       prepare: () => { firstRecord(); clearPracticePhotoKinds("full", "shape", "depth"); },
-      done: () => hasPhoto("full")
+      done: () => ["full", "shape", "depth"].every(hasPhoto)
     },
     {
       chapter: "写真",
       screen: "photo",
-      targets: ["#photo-status-grid"],
-      allow: ['[data-photo-status-kind="shape"]'],
-      text: "次は、スマホ側面の【音量＋】ボタンを押してください。まだ撮っていない「縦横」のカメラが起動するので、そのまま撮影します。",
-      prepare: () => { firstRecord(); clearPracticePhotoKinds("shape", "depth"); },
-      done: () => hasPhoto("shape")
-    },
-    {
-      chapter: "写真",
-      screen: "photo",
-      targets: ["#photo-status-grid"],
-      allow: ['[data-photo-status-kind="depth"]'],
-      text: "もう一度【音量＋】を押してください。次は「奥行き」のカメラが起動します。このように、音量＋を押すたびに次の写真が撮れます。",
-      prepare: () => { firstRecord(); clearPracticePhotoKinds("depth"); },
-      done: () => hasPhoto("depth")
+      targets: ["#full-photo-multiple"],
+      text: "1枚に入りきらない落石は、全景を何枚も撮れます。カメラの画面で【音量－】か「全景を複数枚」を押すと切り替わります(全景を1枚撮ったあとでも大丈夫)。このボタンからも始められます。",
+      prepare: firstRecord
     },
     {
       chapter: "写真",
@@ -719,6 +709,11 @@
       return;
     }
     buildUi();
+    // カメラの画面を開いている間は案内を隠し、閉じたら続きを出す
+    if (window.__appCamera?.isOpen()) {
+      ui.root.hidden = true;
+      return;
+    }
     ui.root.hidden = false;
     if (confirmingQuit) {
       centeredMessage("使い方", "本当にやめますか?\n練習現場と練習の写真を削除して、元の現場に戻ります。", { next: "続ける", quit: "やめる", danger: true });

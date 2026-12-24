@@ -1,4 +1,4 @@
-// GPSで歩いたルートを地図と平面図に重ねる画面の試作。設定画面の「GPS試作を試す」からだけ開く。
+// GPSで歩いたルートを地図と平面図に重ねる画面の試作。ホームの「GPSルート確認」からだけ開く。
 // 本番の記録・図面・保存処理には触れない(図面と落石位置は読むだけ)。
 // ルートは専用の IndexedDB に現場ごとに自動保存する。Androidアプリでは RouteRecorder プラグインが
 // 画面を消しても記録を続け、1点ごとに端末のファイルへ書く。Web版は画面をつけている間だけ記録できる。
@@ -665,8 +665,8 @@
   }
 
   function updateEntry() {
-    const button = document.querySelector("#open-gps-trial");
-    if (button) button.textContent = recording ? "GPS試作（ルート記録中）" : "GPS試作を試す";
+    const status = document.querySelector("#gps-entry-status");
+    if (status) status.textContent = recording ? "ルート記録中" : "地図と平面図に歩いたルートを重ねる";
   }
 
   // ---- ルートの一覧 ----

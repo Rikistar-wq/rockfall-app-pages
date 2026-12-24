@@ -287,6 +287,7 @@ const elements = {
   settingMapScaleDisplay: document.querySelector("#setting-map-scale-display"),
   settingMapGridSpacing: document.querySelector("#setting-map-grid-spacing"),
   settingCameraConfirmSeconds: document.querySelector("#setting-camera-confirm-seconds"),
+  settingCameraFullMultiple: document.querySelector("#setting-camera-full-multiple"),
   internalFilesPanel: document.querySelector("#internal-files-panel"),
   internalFilesList: document.querySelector("#internal-files-list"),
   mapButton: document.querySelector("#map-button"),
@@ -373,10 +374,11 @@ function loadAppSettings() {
       importConcurrency: [1, 2, 3].includes(Number(saved.importConcurrency)) ? Number(saved.importConcurrency) : 2,
       mapScaleDisplay: ["grid", "gridOnly"].includes(saved.mapScaleDisplay) ? saved.mapScaleDisplay : "ruler",
       mapGridSpacing: saved.mapGridSpacing === "10" ? "10" : "auto",
-      cameraConfirmSeconds: cameraConfirmSecondsChoices.includes(saved.cameraConfirmSeconds) ? saved.cameraConfirmSeconds : 2
+      cameraConfirmSeconds: cameraConfirmSecondsChoices.includes(saved.cameraConfirmSeconds) ? saved.cameraConfirmSeconds : 2,
+      cameraFullMultiple: saved.cameraFullMultiple === true
     };
   } catch {
-    return { backupStep: 10, zipBatchSize: 10, importConcurrency: 2, mapScaleDisplay: "ruler", mapGridSpacing: "auto", cameraConfirmSeconds: 2 };
+    return { backupStep: 10, zipBatchSize: 10, importConcurrency: 2, mapScaleDisplay: "ruler", mapGridSpacing: "auto", cameraConfirmSeconds: 2, cameraFullMultiple: false };
   }
 }
 
@@ -4915,7 +4917,7 @@ async function saveCapturedPhoto() {
   const nextRequest = nextContinuousPhotoRequest(request);
   if (nextRequest) {
     pendingPhoto = nextRequest;
-    await startPhotoCapture();
+    await captureWithStandardCamera();
   }
   return true;
 }
@@ -4981,7 +4983,10 @@ function photoFileName(photo, takenAt) {
   if (photo?.kind === "shape") return "2_縦横.jpg";
   if (photo?.kind === "depth") return "3_奥行き.jpg";
   if (photo?.kind === "full_composite_source") {
-    const index = currentRecord().photos.filter((item) => item.kind === "full_composite_source").length + 1;
+    // 途中の写真を削除したあとでも、残っている写真と同じ番号にしない(端末内のファイルを上書きしてしまうため)
+    const index = Math.max(0, ...currentRecord().photos
+      .filter((item) => item.kind === "full_composite_source")
+      .map((item) => Number(String(item.fileName || item.name || "").match(/-(\d+)\.jpe?g$/i)?.[1]) || 0)) + 1;
     return `1_合成用-${index}.jpg`;
   }
   return "1_全景.jpg";
@@ -5066,7 +5071,7 @@ function capacitorPlugin(name) {
 }
 
 function requestedHardwareKeyMode() {
-  if (window.__cameraTrial?.isOpen()) return "photo";
+  if (window.__appCamera?.isOpen()) return "photo";
   if (activeAppView === "map" && elements.mapModal && !elements.mapModal.hidden && !mapReferenceSetupStep) return "map";
   if (activeAppView === "photo" && elements.photoPreviewModal?.hidden && !pendingPhotoPreview) return "photo";
   return "";
@@ -5101,9 +5106,10 @@ function nextRequiredRockPhotoKind(record = currentRecord()) {
 }
 
 async function handleHardwareVolumeKey(event) {
-  // カメラ試作を開いている間は、音量＋で試作の撮影だけを行う
-  if (window.__cameraTrial?.isOpen()) {
-    if (event?.key === "up") window.__cameraTrial.shoot();
+  // アプリ内カメラを開いている間は、音量＋で撮影、音量－で全景の1枚撮りと複数枚を切り替える
+  if (window.__appCamera?.isOpen()) {
+    if (event?.key === "up") window.__appCamera.shoot();
+    if (event?.key === "down") window.__appCamera.toggleMultiple();
     return;
   }
   if (hardwareKeyBusy) return;
@@ -5146,7 +5152,41 @@ async function initializeHardwareKeys() {
   await syncHardwareKeyMode();
 }
 
+// 撮影はアプリ内カメラで行う。開けないときだけ、利用者が画面で標準カメラを選ぶ(startStandardCamera)。
 async function startPhotoCapture() {
+  if (capacitorPlugin("Camera")?.getPhoto && window.__appCamera) {
+    const request = pendingPhoto;
+    pendingPhoto = null;
+    window.__appCamera.open(request);
+    return;
+  }
+  await captureWithStandardCamera();
+}
+
+function startStandardCamera(request) {
+  pendingPhoto = request;
+  return captureWithStandardCamera();
+}
+
+// アプリ内カメラの写真を、これまでと同じ保存処理に通す。保存した写真の記録を返し、失敗なら null
+async function saveCameraPhoto(request, photo) {
+  pendingPhotoPreview = {
+    request,
+    fileSize: estimateDataUrlBytes(photo.dataUrl),
+    takenAt: new Date().toISOString(),
+    photo
+  };
+  try {
+    const saved = await saveCapturedPhoto();
+    return saved ? (request.kind === "situation" ? situationPhotos : currentRecord().photos).at(-1) : null;
+  } finally {
+    pendingPhotoPreview = null;
+    pendingPhoto = null;
+    syncHardwareKeyMode();
+  }
+}
+
+async function captureWithStandardCamera() {
   const camera = capacitorPlugin("Camera");
   if (camera?.getPhoto) {
     try {
@@ -6410,6 +6450,11 @@ elements.settingMapScaleDisplay?.addEventListener("change", (event) => {
 if (elements.settingCameraConfirmSeconds) elements.settingCameraConfirmSeconds.value = String(appSettings.cameraConfirmSeconds);
 elements.settingCameraConfirmSeconds?.addEventListener("change", (event) => {
   appSettings.cameraConfirmSeconds = Number(event.target.value);
+  saveAppSettings();
+});
+if (elements.settingCameraFullMultiple) elements.settingCameraFullMultiple.value = appSettings.cameraFullMultiple ? "multiple" : "single";
+elements.settingCameraFullMultiple?.addEventListener("change", (event) => {
+  appSettings.cameraFullMultiple = event.target.value === "multiple";
   saveAppSettings();
 });
 if (elements.settingMapGridSpacing) elements.settingMapGridSpacing.value = appSettings.mapGridSpacing;

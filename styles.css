@@ -2601,8 +2601,8 @@ body.keypad-hidden .bottom-keypad {
   display: none;
 }
 
-/* アプリ内カメラ画面(試作) */
-.camera-trial {
+/* アプリ内カメラ画面 */
+.app-camera {
   position: fixed;
   inset: 0;
   z-index: 1000;
@@ -2615,12 +2615,12 @@ body.keypad-hidden .bottom-keypad {
   -webkit-user-select: none;
 }
 
-.camera-trial [hidden],
-.camera-trial[hidden] {
+.app-camera [hidden],
+.app-camera[hidden] {
   display: none !important;
 }
 
-.camera-trial button {
+.app-camera button {
   min-height: 44px;
   border: 0;
   border-radius: 8px;
@@ -2631,22 +2631,22 @@ body.keypad-hidden .bottom-keypad {
   touch-action: manipulation;
 }
 
-.camera-trial-title {
+.app-camera-title {
   grid-area: title;
   padding: 8px 12px;
 }
 
-.camera-trial-title strong {
+.app-camera-title strong {
   display: block;
   font-size: 20px;
 }
 
-.camera-trial small {
+.app-camera small {
   color: #c9d6d0;
   font-size: 12px;
 }
 
-.camera-trial .camera-trial-close {
+.app-camera .app-camera-close {
   grid-area: close;
   align-self: center;
   margin-right: 12px;
@@ -2655,7 +2655,7 @@ body.keypad-hidden .bottom-keypad {
   background: none;
 }
 
-.camera-trial-view {
+.app-camera-view {
   position: relative;
   grid-area: view;
   justify-self: center;
@@ -2665,8 +2665,8 @@ body.keypad-hidden .bottom-keypad {
   background: #000;
 }
 
-.camera-trial-view > video,
-.camera-trial-view > img {
+.app-camera-view > video,
+.app-camera-view > img {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -2674,7 +2674,7 @@ body.keypad-hidden .bottom-keypad {
   object-fit: cover;
 }
 
-.camera-trial-notice {
+.app-camera-notice {
   position: absolute;
   top: 10px;
   left: 50%;
@@ -2687,7 +2687,7 @@ body.keypad-hidden .bottom-keypad {
   transform: translateX(-50%);
 }
 
-.camera-trial-error {
+.app-camera-error {
   position: absolute;
   inset: 0;
   display: grid;
@@ -2699,11 +2699,11 @@ body.keypad-hidden .bottom-keypad {
   text-align: center;
 }
 
-.camera-trial-error button {
+.app-camera-error button {
   padding: 0 20px;
 }
 
-.camera-trial-zoom {
+.app-camera-zoom {
   position: absolute;
   right: 0;
   bottom: 10px;
@@ -2713,19 +2713,19 @@ body.keypad-hidden .bottom-keypad {
   gap: 8px;
 }
 
-.camera-trial .camera-trial-zoom button {
+.app-camera .app-camera-zoom button {
   padding: 0 14px;
   border-radius: 22px;
   background: rgba(0, 0, 0, 0.6);
 }
 
-.camera-trial .camera-trial-zoom button.selected,
-.camera-trial .camera-trial-kinds button.selected {
+.app-camera .app-camera-zoom button.selected,
+.app-camera .app-camera-kinds button.selected {
   background: #fff;
   color: #0d6b55;
 }
 
-.camera-trial-count {
+.app-camera-count {
   position: absolute;
   right: 0;
   bottom: 0;
@@ -2734,7 +2734,7 @@ body.keypad-hidden .bottom-keypad {
   background: rgba(0, 0, 0, 0.72);
 }
 
-.camera-trial-count div {
+.app-camera-count div {
   height: 8px;
   margin-top: 8px;
   overflow: hidden;
@@ -2742,37 +2742,37 @@ body.keypad-hidden .bottom-keypad {
   background: rgba(255, 255, 255, 0.25);
 }
 
-.camera-trial-count i {
+.app-camera-count i {
   display: block;
   height: 100%;
   background: #5fd3ab;
   transform-origin: left;
 }
 
-@keyframes camera-trial-count {
+@keyframes app-camera-count {
   from { transform: scaleX(0); }
   to { transform: scaleX(1); }
 }
 
-.camera-trial-kinds {
+.app-camera-kinds {
   grid-area: kinds;
   display: flex;
   gap: 5px;
   padding: 8px 6px;
 }
 
-.camera-trial .camera-trial-kinds button {
+.app-camera .app-camera-kinds button {
   flex: 1 1 auto;
   padding: 0 4px;
   font-size: 13px;
   white-space: nowrap;
 }
 
-.camera-trial .camera-trial-kinds button.done:not(.selected) {
+.app-camera .app-camera-kinds button.done:not(.selected) {
   color: #7fe0bd;
 }
 
-.camera-trial-foot {
+.app-camera-foot {
   grid-area: foot;
   display: flex;
   align-items: center;
@@ -2781,7 +2781,7 @@ body.keypad-hidden .bottom-keypad {
   padding: 0 12px;
 }
 
-.camera-trial .camera-trial-list-button {
+.app-camera .app-camera-list-button {
   flex: none;
   width: 92px;
   min-height: 60px;
@@ -2790,15 +2790,15 @@ body.keypad-hidden .bottom-keypad {
   font-size: 14px;
 }
 
-.camera-trial-list-button small {
+.app-camera-list-button small {
   display: block;
 }
 
-.camera-trial .camera-trial-list-button:disabled {
+.app-camera .app-camera-list-button:disabled {
   opacity: 0.45;
 }
 
-.camera-trial .camera-trial-shutter {
+.app-camera .app-camera-shutter {
   flex: none;
   width: 76px;
   height: 76px;
@@ -2808,46 +2808,45 @@ body.keypad-hidden .bottom-keypad {
   box-shadow: 0 0 0 4px #fff;
 }
 
-.camera-trial .camera-trial-shutter:active {
+.app-camera .app-camera-shutter:active {
   background: #b9c7c1;
 }
 
-.camera-trial .camera-trial-shutter:disabled {
+.app-camera .app-camera-shutter:disabled {
   opacity: 0.35;
 }
 
-.camera-trial-info {
-  width: 92px;
-  text-align: center;
+.app-camera.situation .app-camera-multiple {
+  visibility: hidden;
 }
 
-.camera-trial .camera-trial-retake,
-.camera-trial .camera-trial-next {
+.app-camera .app-camera-retake,
+.app-camera .app-camera-next {
   display: none;
   flex: 1;
   min-height: 64px;
   font-size: 18px;
 }
 
-.camera-trial .camera-trial-retake {
+.app-camera .app-camera-retake {
   background: #fff;
   color: #a94e17;
 }
 
-.camera-trial .camera-trial-next {
+.app-camera .app-camera-next {
   background: #0d6b55;
 }
 
-.camera-trial.confirming .camera-trial-foot > * {
+.app-camera.confirming .app-camera-foot > * {
   display: none;
 }
 
-.camera-trial.confirming .camera-trial-foot > .camera-trial-retake,
-.camera-trial.confirming .camera-trial-foot > .camera-trial-next {
+.app-camera.confirming .app-camera-foot > .app-camera-retake,
+.app-camera.confirming .app-camera-foot > .app-camera-next {
   display: block;
 }
 
-.camera-trial-review {
+.app-camera-review {
   position: absolute;
   inset: 0;
   display: grid;
@@ -2857,19 +2856,19 @@ body.keypad-hidden .bottom-keypad {
   background: #101513;
 }
 
-.camera-trial-review > div:first-child {
+.app-camera-review > div:first-child {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
 }
 
-.camera-trial-review button {
+.app-camera-review button {
   flex: none;
   padding: 0 18px;
 }
 
-.camera-trial-review-list {
+.app-camera-review-list {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   grid-auto-rows: max-content;
@@ -2879,12 +2878,12 @@ body.keypad-hidden .bottom-keypad {
   overflow-y: auto;
 }
 
-.camera-trial .camera-trial-review-list button {
+.app-camera .app-camera-review-list button {
   padding: 0 0 8px;
   overflow: hidden;
 }
 
-.camera-trial-review-list img {
+.app-camera-review-list img {
   display: block;
   width: 100%;
   margin-bottom: 6px;
@@ -2892,62 +2891,58 @@ body.keypad-hidden .bottom-keypad {
   object-fit: cover;
 }
 
-.camera-trial-review-image {
+.app-camera-review-image {
   min-height: 0;
   overflow: auto;
 }
 
-.camera-trial-review-image img {
+.app-camera-review-image img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: contain;
 }
 
-.camera-trial-review-image img.actual {
+.app-camera-review-image img.actual {
   width: auto;
   max-width: none;
   height: auto;
 }
 
 @media (orientation: landscape) {
-  .camera-trial {
+  .app-camera {
     grid-template: "title view close" auto "kinds view foot" 1fr / 116px 1fr 132px;
   }
 
-  .camera-trial-title {
+  .app-camera-title {
     padding: 8px;
   }
 
-  .camera-trial-title strong {
+  .app-camera-title strong {
     font-size: 16px;
   }
 
-  .camera-trial .camera-trial-close {
+  .app-camera .app-camera-close {
     justify-self: center;
     margin: 10px 0 0;
   }
 
-  .camera-trial-view {
+  .app-camera-view {
     align-self: center;
     width: min(100%, calc((100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * 4 / 3));
   }
 
-  .camera-trial-kinds {
+  .app-camera-kinds {
     flex-direction: column;
   }
 
-  .camera-trial-foot {
+  .app-camera-foot {
     flex-direction: column-reverse;
     padding: 8px;
   }
 
-  .camera-trial-info {
-    display: none;
-  }
-
-  .camera-trial .camera-trial-retake,
-  .camera-trial .camera-trial-next {
+  .app-camera .app-camera-retake,
+  .app-camera .app-camera-next {
     width: 100%;
   }
 }
