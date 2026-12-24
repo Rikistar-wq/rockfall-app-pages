@@ -17,6 +17,9 @@
   ];
   const alignKey = "rockfall-plan-align-trial-v1";
   const measureMs = 30000;
+  const quickMeasureMs = 10000;
+  // 方位記号から決めた向きの確からしさ(約3度)。測った場所が離れるほど、測った場所の側を重く見る
+  const northWeight = 1 / ((3 * Math.PI) / 180) ** 2;
   const worldZoom = 20;
   const maxZoom = 22;
   const minAlignMeters = 20;
@@ -52,6 +55,7 @@
   let aligning = null;
   let planView = { x: 0, y: 0, scale: 1 };
   let measure = null;
+  let noticeUntil = 0;
 
   const project = (lat, lon, zoom) => {
     const size = tileSize * 2 ** zoom;
@@ -110,31 +114,65 @@
       metersPerPixel: planMetersPerPixel(map, width, height),
       rocks: records.filter((record) => mapPointMatchesCurrentPage(record.mapPoint)).map((record) => ({ no: record.no, x: record.mapPoint.x * width, y: record.mapPoint.y * height }))
     };
-    align = solveAlign(readAlignStore()[plan.key]?.points);
+    align = storedAlign();
   }
 
-  // 2か所の「図面上の位置」と「GPSの位置」から、向き・大きさ・場所を決める。
-  // 10m基準線があれば大きさは図面側を信じ、GPSの距離は確かめにだけ使う。
-  function solveAlign(points) {
-    if (!plan || points?.length !== 2) return null;
-    const [a, b] = points.map((point) => ({ ...point, px: point.x * plan.width, py: point.y * plan.height, world: project(point.lat, point.lon, worldZoom) }));
-    const dx = b.px - a.px;
-    const dy = b.py - a.py;
-    const wx = b.world.x - a.world.x;
-    const wy = b.world.y - a.world.y;
-    const pixels = Math.hypot(dx, dy);
-    const worldPixels = Math.hypot(wx, wy);
-    if (!pixels || !worldPixels) return null;
-    const perWorld = metersPerWorldPixel((a.lat + b.lat) / 2);
-    const scale = plan.metersPerPixel ? plan.metersPerPixel / perWorld : worldPixels / pixels;
-    const angle = Math.atan2(wy, wx) - Math.atan2(dy, dx);
+  function storedAlign() {
+    const saved = plan && readAlignStore()[plan.key];
+    return saved ? solveAlign(saved.points, saved.north) : null;
+  }
+
+  // 「図面上の位置」と「GPSの位置」の組から、向き・大きさ・場所を決める。
+  // 大きさは10m基準線を信じ、なければ測った場所どうしの距離から求める。
+  // 向きは、図面の北(north: 南から北への矢印)と測った場所を、確からしさに応じて合わせる。北と基準線があれば1か所でよい。
+  function solveAlign(points, north = null) {
+    if (!plan || !points?.length) return null;
+    const items = points.map((point) => ({ px: point.x * plan.width, py: point.y * plan.height, world: project(point.lat, point.lon, worldZoom), weight: 1 / Math.max(3, point.accuracy) ** 2 }));
+    const total = items.reduce((sum, item) => sum + item.weight, 0);
+    const mean = (pick) => items.reduce((sum, item) => sum + item.weight * pick(item), 0) / total;
+    const center = { px: mean((item) => item.px), py: mean((item) => item.py), wx: mean((item) => item.world.x), wy: mean((item) => item.world.y) };
+    const perWorld = metersPerWorldPixel(points[0].lat);
+    let re = 0;
+    let im = 0;
+    let spread = 0;
+    for (const item of items) {
+      const dx = item.px - center.px;
+      const dy = item.py - center.py;
+      const wx = item.world.x - center.wx;
+      const wy = item.world.y - center.wy;
+      re += item.weight * (dx * wx + dy * wy);
+      im += item.weight * (dx * wy - dy * wx);
+      spread += item.weight * (dx * dx + dy * dy);
+    }
+    if (!plan.metersPerPixel && !spread) return null;
+    const scale = plan.metersPerPixel ? plan.metersPerPixel / perWorld : Math.hypot(re, im) / spread;
+    const strength = Math.hypot(re, im) * scale * perWorld ** 2;
+    let angle = Math.atan2(im, re);
+    let northConflict = false;
+    if (north) {
+      const northAngle = -Math.PI / 2 - Math.atan2(north.dy, north.dx);
+      const difference = Math.abs(Math.atan2(Math.sin(angle - northAngle), Math.cos(angle - northAngle)));
+      northConflict = strength > 0 && difference > Math.max((15 * Math.PI) / 180, 3 / Math.sqrt(strength));
+      if (!northConflict) angle = Math.atan2(strength * Math.sin(angle) + northWeight * Math.sin(northAngle), strength * Math.cos(angle) + northWeight * Math.cos(northAngle));
+    } else if (!strength) {
+      return null;
+    }
+    const last = items[items.length - 1];
     return {
-      re: scale * Math.cos(angle), im: scale * Math.sin(angle),
-      px: (a.px + b.px) / 2, py: (a.py + b.py) / 2,
-      wx: (a.world.x + b.world.x) / 2, wy: (a.world.y + b.world.y) / 2,
-      planMeters: plan.metersPerPixel * pixels,
-      gpsMeters: worldPixels * perWorld
+      ...center, re: scale * Math.cos(angle), im: scale * Math.sin(angle), northConflict,
+      metersPerPixel: scale * perWorld,
+      planMeters: plan.metersPerPixel * Math.hypot(last.px - items[0].px, last.py - items[0].py),
+      gpsMeters: perWorld * Math.hypot(last.world.x - items[0].world.x, last.world.y - items[0].world.y)
     };
+  }
+
+  // GPSの位置が、図面のどの画素にあたるか
+  function latLonToPlan(point) {
+    const world = project(point.lat, point.lon, worldZoom);
+    const dx = world.x - align.wx;
+    const dy = world.y - align.wy;
+    const size = align.re ** 2 + align.im ** 2;
+    return { x: align.px + (dx * align.re + dy * align.im) / size, y: align.py + (dy * align.re - dx * align.im) / size };
   }
 
   function planToLatLon(px, py, by = align) {
@@ -174,13 +212,17 @@
         <p data-gps="message" role="status"></p>
         <div class="gps-trial-bar" data-gps="bar"><i></i></div>
         <dl data-gps="stats"><div><dt>距離</dt><dd data-gps="distance"></dd></div><div><dt>時間</dt><dd data-gps="time"></dd></div><div><dt>GPSの誤差</dt><dd data-gps="accuracy"></dd></div></dl>
-        <div class="gps-trial-actions" data-gps="mainActions"><button data-gps="record" type="button"></button><button data-gps="alignStart" type="button"></button><button data-gps="sample" type="button">見本を見る</button></div>
+        <div class="gps-trial-actions" data-gps="mainActions"><button data-gps="record" type="button"></button><button data-gps="here" type="button">今ここ</button><button data-gps="alignStart" type="button"></button><button data-gps="sample" type="button">見本を見る</button></div>
+        <div class="gps-trial-actions gps-trial-choices" data-gps="northChoices"><button data-gps="northUp" type="button">図面の上が北</button><button data-gps="northUnknown" type="button">北が分からない</button></div>
         <div class="gps-trial-actions" data-gps="alignActions"><button data-gps="alignBack" type="button"></button><button data-gps="alignMain" type="button"></button></div>
       </div>`;
     document.body.append(root);
     ui = Object.fromEntries([...root.querySelectorAll("[data-gps]")].map((element) => [element.dataset.gps, element]));
     ui.close.addEventListener("click", close);
     ui.alignStart.addEventListener("click", startAlign);
+    ui.here.addEventListener("click", startHere);
+    ui.northUp.addEventListener("click", () => setNorth({ dx: 0, dy: -1 }));
+    ui.northUnknown.addEventListener("click", () => beginAlign("two"));
     ui.alignBack.addEventListener("click", alignBack);
     ui.alignMain.addEventListener("click", alignMain);
     ui.toPlan.addEventListener("click", () => {
@@ -292,6 +334,8 @@
       setMessage("位置情報の使用が許可されていません。端末の設定で「落石調査」に位置情報を許可してください。");
       return;
     }
+    // 一時的な途切れや、止まっていて知らせが来ないだけのときは出さない
+    if (aligning || (current && Date.now() - current.time < 30000)) return;
     setMessage("GPSを受信できません。空の開けた場所で少し待ってください。");
   }
 
@@ -312,8 +356,12 @@
       if (first) view.zoom = align ? 18 : 16;
       moveToCurrent();
     }
+    if (point.accuracy <= maxAccuracy && Date.now() < noticeUntil) {
+      render();
+      return;
+    }
     if (point.accuracy > maxAccuracy) setMessage(`誤差が大きいため、ルートに入れていません（約${Math.round(point.accuracy)}m）。`);
-    else setMessage(recording ? "記録中。画面を消すと記録が止まります。" : "「記録を始める」を押すと、歩いたルートを線で出します。");
+    else setMessage(recording ? recordingMessage() : "「記録を始める」を押すと、歩いたルートを線で出します。");
     render();
   }
 
@@ -329,6 +377,16 @@
     resumed = false;
   }
 
+  function recordingMessage() {
+    return align ? "記録中。測点など分かる場所で「今ここ」を押すと、ルートを直します。画面を消すと止まります。" : "記録中。画面を消すと記録が止まります。";
+  }
+
+  // しばらく次の案内で上書きしない
+  function notice(text) {
+    setMessage(text);
+    noticeUntil = Date.now() + 10000;
+  }
+
   async function startRecording() {
     if (sample) clearSample();
     if (watchId === null) startWatch();
@@ -339,7 +397,7 @@
     follow = true;
     if (current && Date.now() - current.time < 10000) addTrackPoint({ ...current, time: Date.now() });
     clockTimer = setInterval(renderStats, 1000);
-    setMessage("記録中。画面を消すと記録が止まります。");
+    setMessage(recordingMessage());
     render();
     keepScreenOn();
   }
@@ -399,7 +457,7 @@
     sample = false;
     track = [];
     recordedMs = 0;
-    align = plan ? solveAlign(readAlignStore()[plan.key]?.points) : null;
+    align = storedAlign();
     if (current) view.zoom = align ? 18 : 16;
   }
 
@@ -409,7 +467,8 @@
     view = { ...planToLatLon(plan.width / 2, plan.height / 2), zoom: Math.max(4, Math.min(maxZoom, zoom)) };
   }
 
-  // ---- 位置合わせ(現地で2か所) ----
+  // ---- 位置合わせ ----
+  // aligning.mode: south/north=方位記号の2か所、start=開始位置、here=歩いた先で直す、two=北を使わず2か所
   function startAlign() {
     if (!plan) {
       window.alert("この現場には平面図がありません。先に図面を読み込んでください。");
@@ -417,12 +476,42 @@
     }
     if (sample) clearSample();
     if (watchId === null) startWatch();
-    const draft = readAlignStore()[plan.key]?.draft;
-    aligning = { points: draft ? [draft] : [] };
+    const saved = readAlignStore()[plan.key];
     layersOpen = false;
+    if (!plan.metersPerPixel) {
+      window.alert("この図面には10m基準線がないため、離れた2か所で合わせます。設定画面で10m基準線を引くと、開始位置の1か所だけで合わせられます。");
+      beginAlign("two");
+    } else if (saved?.draft) beginAlign("two");
+    else if (!align && saved?.north) beginAlign("start", saved.north);
+    else beginAlign("south");
+  }
+
+  function beginAlign(mode, north = null) {
+    const draft = mode === "two" && readAlignStore()[plan.key]?.draft;
+    aligning = { mode, north, points: draft ? [draft] : [] };
     wholePlanView();
     showAlignMessage();
     render();
+  }
+
+  function startHere() {
+    if (!align || sample) return;
+    if (watchId === null) startWatch();
+    layersOpen = false;
+    aligning = { mode: "here", points: readAlignStore()[plan.key]?.points || [] };
+    wholePlanView();
+    const at = current && latLonToPlan(current);
+    // 今いるはずの場所を、幅80mほどの大きさで開く
+    if (at && at.x >= 0 && at.x <= plan.width && at.y >= 0 && at.y <= plan.height) {
+      planView = { ...at, scale: Math.max(planView.scale, (ui.canvas.clientWidth * align.metersPerPixel) / 80) };
+    }
+    showAlignMessage();
+    render();
+  }
+
+  function setNorth(north) {
+    if (!align) writeAlign({ north });
+    beginAlign("start", north);
   }
 
   function wholePlanView() {
@@ -430,6 +519,16 @@
   }
 
   function showAlignMessage() {
+    const guide = {
+      south: "図面の方位記号で、矢印の根もと（南側）を赤い照準に合わせてください。",
+      north: "次に、矢印の先（北側）を照準に合わせてください。",
+      start: "図面を動かし、今立っている場所を照準に合わせて「ここから開始」を押してください。",
+      here: "今立っている場所（測点など）を照準に合わせてください。青い印は、GPSで見た今の位置です。"
+    }[aligning.mode];
+    if (guide) {
+      setMessage(guide);
+      return;
+    }
     const count = aligning.points.length;
     if (count === 2) {
       const result = solveAlign(aligning.points);
@@ -454,7 +553,7 @@
   }
 
   function alignMain() {
-    if (aligning.points.length === 2) {
+    if (aligning.mode === "two" && aligning.points.length === 2) {
       finishAlign();
       return;
     }
@@ -464,9 +563,27 @@
       window.alert("照準が図面の外にあります。");
       return;
     }
+    if (aligning.mode === "south") {
+      aligning.south = { x, y };
+      aligning.mode = "north";
+      showAlignMessage();
+      render();
+      return;
+    }
+    if (aligning.mode === "north") {
+      const dx = (x - aligning.south.x) * plan.width;
+      const dy = (y - aligning.south.y) * plan.height;
+      const length = Math.hypot(dx, dy);
+      if (length * planView.scale < 15) {
+        setMessage("根もとと近すぎます。＋で拡大して、矢印の先（北側）を照準に合わせてください。");
+        return;
+      }
+      setNorth({ dx: dx / length, dy: dy / length });
+      return;
+    }
     if (watchId === null) startWatch();
     const recent = current && Date.now() - current.time < 5000 && current.accuracy <= maxAccuracy;
-    measure = { x, y, startedAt: Date.now(), samples: recent ? [current] : [], timer: setInterval(tickMeasure, 250) };
+    measure = { x, y, ms: aligning.mode === "two" ? measureMs : quickMeasureMs, startedAt: Date.now(), samples: recent ? [current] : [], timer: setInterval(tickMeasure, 250) };
     askPosition();
     setMessage("GPSを測っています。そのまま動かずに待ってください。");
     render();
@@ -483,7 +600,7 @@
   }
 
   function tickMeasure() {
-    if (Date.now() - measure.startedAt < measureMs) {
+    if (Date.now() - measure.startedAt < measure.ms) {
       // 止まっている間は位置の知らせが来ない端末があるので、こちらから取りにいく
       if (Date.now() - measure.askedAt >= 2000) askPosition();
       renderStats();
@@ -500,6 +617,14 @@
     const total = samples.reduce((sum, item) => sum + 1 / Math.max(1, item.accuracy) ** 2, 0);
     const mean = (name) => samples.reduce((sum, item) => sum + item[name] / Math.max(1, item.accuracy) ** 2, 0) / total;
     const point = { x, y, lat: mean("lat"), lon: mean("lon"), accuracy: samples.map((item) => item.accuracy).sort((a, b) => a - b)[Math.floor(samples.length / 2)] };
+    if (aligning.mode === "start") {
+      finishStart(point);
+      return;
+    }
+    if (aligning.mode === "here") {
+      finishHere(point);
+      return;
+    }
     const first = aligning.points[0];
     if (first) {
       const pixels = Math.hypot((x - first.x) * plan.width, (y - first.y) * plan.height);
@@ -516,8 +641,44 @@
     render();
   }
 
+  function finishStart(point) {
+    const { north } = aligning;
+    const saved = writeAlign({ points: [point], north, draft: null });
+    align = solveAlign([point], north);
+    aligning = null;
+    view.zoom = 19;
+    if (!recording) startRecording();
+    follow = true;
+    moveToCurrent();
+    notice(`ここから記録を始めました。測点など分かる場所に着いたら「今ここ」を押すと、向きとルートを直します。${saved ? "" : "（端末の空きがなく、位置合わせは保存できませんでした）"}`);
+    render();
+  }
+
+  // 歩いた先で「今ここ」を足す。ルートはGPSの位置で持っているので、合わせ直すだけで引き直される
+  function finishHere(point) {
+    const at = latLonToPlan(point);
+    const gap = Math.hypot(at.x - point.x * plan.width, at.y - point.y * plan.height) * align.metersPerPixel;
+    if (gap > Math.max(20, 3 * point.accuracy) && !window.confirm(`GPSで見た位置と約${Math.round(gap)}mずれています。照準の場所は合っていますか？`)) {
+      showAlignMessage();
+      render();
+      return;
+    }
+    const saved = readAlignStore()[plan.key] || {};
+    const points = [...aligning.points, point];
+    const next = solveAlign(points, saved.north);
+    if (next) {
+      align = next;
+      writeAlign({ points });
+    }
+    aligning = null;
+    follow = true;
+    moveToCurrent();
+    notice(`ずれは約${Math.round(gap)}mでした。向きとルートを直しました。${align.northConflict ? "北の向きと合わないため、押した場所から向きを決めています。" : ""}`);
+    render();
+  }
+
   function finishAlign() {
-    const saved = writeAlign({ points: aligning.points, draft: null });
+    const saved = writeAlign({ points: aligning.points, north: null, draft: null });
     align = solveAlign(aligning.points);
     aligning = null;
     follow = false;
@@ -530,7 +691,13 @@
     if (measure) {
       cancelMeasure();
       showAlignMessage();
-    } else if (aligning.points.length) {
+    } else if (aligning.mode === "north") {
+      aligning.mode = "south";
+      showAlignMessage();
+    } else if (aligning.mode === "start") {
+      beginAlign("south");
+      return;
+    } else if (aligning.mode === "two" && aligning.points.length) {
       if (!window.confirm("記録した位置を消して、1点目からやり直しますか？")) return;
       aligning.points = [];
       writeAlign({ draft: null });
@@ -538,7 +705,7 @@
     } else {
       aligning = null;
       moveToCurrent();
-      setMessage(align ? "位置合わせは前のままです。" : "位置合わせをやめました。");
+      notice(align ? "位置合わせは前のままです。" : "位置合わせをやめました。");
     }
     render();
   }
@@ -748,8 +915,14 @@
     const at = (point) => ({ x: center.x + (point.x * plan.width - planView.x) * planView.scale, y: center.y + (point.y * plan.height - planView.y) * planView.scale });
     const origin = at({ x: 0, y: 0 });
     context.drawImage(plan.image, origin.x, origin.y, plan.width * planView.scale, plan.height * planView.scale);
-    aligning.points.forEach((point, index) => drawMark(context, at(point), `${index + 1}点目`, "#1f6edc"));
-    if (aligning.points.length === 2) return;
+    if (aligning.mode === "here") {
+      if (current) {
+        const spot = latLonToPlan(current);
+        drawMark(context, at({ x: spot.x / plan.width, y: spot.y / plan.height }), "GPS", "#1f6edc");
+      }
+    } else aligning.points.forEach((point, index) => drawMark(context, at(point), `${index + 1}点目`, "#1f6edc"));
+    if (aligning.south) drawMark(context, at(aligning.south), "南側", "#1f6edc");
+    if (aligning.mode === "two" && aligning.points.length === 2) return;
     const cross = measure ? at(measure) : center;
     for (const [color, lineWidth] of [["#fff", 5], ["#d32f2f", 2]]) {
       context.strokeStyle = color;
@@ -799,9 +972,9 @@
 
   function renderStats() {
     if (measure) {
-      const seconds = Math.min(measureMs, Date.now() - measure.startedAt) / 1000;
-      ui.bar.firstElementChild.style.width = `${(seconds / (measureMs / 1000)) * 100}%`;
-      ui.alignMain.textContent = `測定中　${Math.floor(seconds)} / ${measureMs / 1000}秒`;
+      const seconds = Math.min(measure.ms, Date.now() - measure.startedAt) / 1000;
+      ui.bar.firstElementChild.style.width = `${(seconds / (measure.ms / 1000)) * 100}%`;
+      ui.alignMain.textContent = `測定中　${Math.floor(seconds)} / ${measure.ms / 1000}秒`;
     }
     ui.distance.parentElement.hidden = ui.time.parentElement.hidden = Boolean(aligning);
     const length = trackLength();
@@ -819,10 +992,12 @@
     ui.record.classList.toggle("recording", recording);
     ui.sample.hidden = recording;
     ui.locate.classList.toggle("selected", follow && !sample);
-    const count = aligning?.points.length || 0;
-    ui.title.textContent = aligning ? (count === 2 ? "位置合わせ　確認" : `位置合わせ　${count + 1}点目 / 2点`) : align ? "平面図 + 地図（試作）" : "GPSルート（試作）";
+    const mode = aligning?.mode;
+    const count = mode === "two" ? aligning.points.length : 0;
+    const names = { south: "北の向き", north: "北の向き", start: "開始位置", here: "今ここ" };
+    ui.title.textContent = aligning ? names[mode] || (count === 2 ? "位置合わせ　確認" : `位置合わせ　${count + 1}点目 / 2点`) : align ? "平面図 + 地図（試作）" : "GPSルート（試作）";
     ui.subtitle.textContent = aligning
-      ? (activeSite?.mapPages?.length > 1 ? `${currentMapSheet()}ページの図面` : "図面の場所に、実際に立って記録します")
+      ? (activeSite?.mapPages?.length > 1 ? `${currentMapSheet()}ページの図面` : ["south", "north"].includes(mode) ? "図面1枚につき1回だけです" : "図面の場所に、実際に立って記録します")
       : navigator.onLine ? "ルートは残りません" : `圏外：地図は出ません${align ? "（平面図とGPSは使えます）" : ""}`;
     ui.styles.hidden = Boolean(aligning);
     ui.credit.hidden = Boolean(aligning) || style === "none";
@@ -834,13 +1009,15 @@
     ui.layers.querySelectorAll("[data-layer]").forEach((input) => { input.checked = layersShown[input.dataset.layer]; });
     ui.opacity.value = Math.round(planOpacity * 100);
     ui.bar.hidden = !measure;
-    ui.stats.hidden = count === 2;
+    ui.stats.hidden = count === 2 || ["south", "north"].includes(mode);
+    ui.northChoices.hidden = mode !== "south";
+    ui.here.hidden = !align || sample;
     ui.mainActions.hidden = Boolean(aligning);
     ui.alignActions.hidden = !aligning;
     ui.alignStart.hidden = recording || !plan;
     ui.alignStart.textContent = align && !sample ? "位置合わせをやり直す" : "平面図を重ねる";
-    ui.alignBack.textContent = measure ? "測定をやめる" : count ? "1点目からやり直す" : "やめる";
-    ui.alignMain.textContent = count === 2 ? "この位置で重ねる" : "この場所で記録";
+    ui.alignBack.textContent = measure ? "測定をやめる" : count ? "1点目からやり直す" : ["north", "start"].includes(mode) ? "戻る" : "やめる";
+    ui.alignMain.textContent = count === 2 ? "この位置で重ねる" : { south: "根もとを決定", north: "矢印の先を決定", start: "ここから開始", here: "今ここ" }[mode] || "この場所で記録";
     ui.alignMain.disabled = Boolean(measure);
     renderStats();
     requestDraw();

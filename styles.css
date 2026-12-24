@@ -3270,3 +3270,11 @@ body.keypad-hidden .bottom-keypad {
   display: block;
   color: var(--warn);
 }
+
+.gps-trial-choices {
+  margin-bottom: 8px;
+}
+
+.gps-trial .gps-trial-choices button {
+  min-height: 46px;
+}
