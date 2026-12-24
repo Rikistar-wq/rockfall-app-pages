@@ -126,6 +126,7 @@ const activeSiteKey = "rockfall-active-site-v1";
 const uiStateKey = "rockfall-ui-state-v1";
 const appBackupVersion = 2;
 const appSettingsKey = "rockfall-app-settings-v1";
+const cameraConfirmSecondsChoices = [0, 1, 2, 3, 5, 10];
 const appSettings = loadAppSettings();
 const excelTemplateRecordLimit = 500;
 const storageAdapter = {
@@ -167,6 +168,8 @@ let mapPlotMode = "rock";
 let mapToolMode = "view";
 let mapPanNeedsCenter = true;
 let mapViewportLocked = true;
+let mapLockNoticeLabel = "";
+let mapLockNoticeTimer = 0;
 window.__mapCrosshairPatchApplied = true;
 let activeSituationIndex = 0;
 let draggingMapPoint = null;
@@ -231,6 +234,7 @@ const elements = {
   recordStrip: document.querySelector(".record-strip"),
   activeRecordLabel: document.querySelector("#active-record-label"),
   activeRecordText: document.querySelector("#active-record-label span"),
+  recordInputStatus: document.querySelector("#record-input-status"),
   prevRecord: document.querySelector("#prev-record"),
   nextRecord: document.querySelector("#next-record"),
   appViews: Array.from(document.querySelectorAll("[data-app-view]")),
@@ -282,6 +286,7 @@ const elements = {
   settingImportConcurrency: document.querySelector("#setting-import-concurrency"),
   settingMapScaleDisplay: document.querySelector("#setting-map-scale-display"),
   settingMapGridSpacing: document.querySelector("#setting-map-grid-spacing"),
+  settingCameraConfirmSeconds: document.querySelector("#setting-camera-confirm-seconds"),
   internalFilesPanel: document.querySelector("#internal-files-panel"),
   internalFilesList: document.querySelector("#internal-files-list"),
   mapButton: document.querySelector("#map-button"),
@@ -367,10 +372,11 @@ function loadAppSettings() {
       zipBatchSize: [5, 10, 20].includes(Number(saved.zipBatchSize)) ? Number(saved.zipBatchSize) : 10,
       importConcurrency: [1, 2, 3].includes(Number(saved.importConcurrency)) ? Number(saved.importConcurrency) : 2,
       mapScaleDisplay: ["grid", "gridOnly"].includes(saved.mapScaleDisplay) ? saved.mapScaleDisplay : "ruler",
-      mapGridSpacing: saved.mapGridSpacing === "10" ? "10" : "auto"
+      mapGridSpacing: saved.mapGridSpacing === "10" ? "10" : "auto",
+      cameraConfirmSeconds: cameraConfirmSecondsChoices.includes(saved.cameraConfirmSeconds) ? saved.cameraConfirmSeconds : 2
     };
   } catch {
-    return { backupStep: 10, zipBatchSize: 10, importConcurrency: 2, mapScaleDisplay: "ruler", mapGridSpacing: "auto" };
+    return { backupStep: 10, zipBatchSize: 10, importConcurrency: 2, mapScaleDisplay: "ruler", mapGridSpacing: "auto", cameraConfirmSeconds: 2 };
   }
 }
 
@@ -938,6 +944,21 @@ function visibleFieldsForRecord(record) {
   });
 }
 
+// 予防工が必須か。安定度4・5は基本不要なので完了とするが、空欄であることは画面で知らせる。
+function workTypeRequired(record) {
+  const stability = String(record.values?.stability || "");
+  return Boolean(stability) && Number(stability) <= 3;
+}
+
+// 「入力完了」に足りない項目。コメントは必須ではないので含めない。
+function missingInputFields(record) {
+  return visibleFieldsForRecord(record).filter((field) => {
+    if (field.id === "commentA") return false;
+    if (field.id === "workType" && !workTypeRequired(record)) return false;
+    return String(record.values?.[field.id] || "").trim() === "";
+  });
+}
+
 function currentField() {
   const visible = visibleFields();
   if (!visible.some((field) => field.id === fields[activeFieldIndex].id)) {
@@ -1036,8 +1057,7 @@ function renderHome() {
   const requiredPhotoDone = records.reduce((total, record) => total + requiredRockPhotoKinds
     .filter((kind) => (record.photos || []).some((photo) => photo.kind === kind))
     .length, 0);
-  const inputDone = records.filter((record) => visibleFieldsForRecord(record)
-    .every((field) => String(record.values?.[field.id] || "").trim() !== "")).length;
+  const inputDone = records.filter((record) => !missingInputFields(record).length).length;
   elements.homeSiteName.textContent = activeSite.name || "未設定";
   elements.homeRecordCount.textContent = `${records.length}件`;
   elements.homePhotoCount.textContent = `${requiredPhotoDone} / ${requiredPhotoTotal}`;
@@ -1393,14 +1413,41 @@ function renderSite() {
 
 function renderRecords() {
   elements.activeRecordText.textContent = `現在入力中: No.${currentRecord().no}`;
+  // 記帳画面では入力の状況、写真画面では従来どおり撮影の状況を番号ごとに出す
+  const showInputStatus = activeAppView === "input";
+  renderRecordInputStatus(showInputStatus);
   elements.prevRecord.disabled = activeRecordIndex <= 0;
   elements.nextRecord.disabled = activeRecordIndex >= records.length - 1;
   elements.recordStrip.innerHTML = records
     .map((record, index) => {
       const active = index === activeRecordIndex ? " active" : "";
+      if (showInputStatus) {
+        const missing = missingInputFields(record).length;
+        const started = Object.values(record.values || {}).some((value) => String(value || "").trim());
+        const [state, text] = !missing ? ["input-done", "入力完了"] : started ? ["input-part", `あと${missing}項目`] : ["", "未入力"];
+        return `<button class="record-pill input-pill ${state}${active}" type="button" data-record-index="${index}"><span>${missing ? "" : "✓ "}No.${record.no}</span><small>${text}</small></button>`;
+      }
       return `<button class="record-pill${active}" type="button" data-record-index="${index}">No.${record.no} 写真 ${photoStatusSymbols(record)}</button>`;
     })
     .join("");
+}
+
+function renderRecordInputStatus(visible) {
+  if (!elements.recordInputStatus) return;
+  const record = currentRecord();
+  const missing = missingInputFields(record);
+  elements.recordInputStatus.hidden = !visible;
+  elements.activeRecordLabel.classList.toggle("input-done", visible && !missing.length);
+  if (missing.length) {
+    elements.recordInputStatus.textContent = `あと${missing.length}項目：${missing.map((field) => field.label).join("・")}`;
+    return;
+  }
+  // 必須ではない項目も、空欄なら入れ忘れに気づけるよう知らせる
+  const blanks = [
+    !record.values.commentA && !record.values.commentB ? "コメント" : "",
+    !record.values.workType ? "予防工" : ""
+  ].filter(Boolean);
+  elements.recordInputStatus.textContent = blanks.length ? `✓ 完了（${blanks.join("・")}は未入力）` : "✓ 入力完了";
 }
 
 function renderFocus() {
@@ -1664,7 +1711,14 @@ function renderMapModeControls() {
   elements.mapModePlot?.classList.toggle("selected", isPlot);
   elements.mapModeEdit?.classList.toggle("selected", isEdit);
   if (elements.mapModeHint) {
-    elements.mapModeHint.textContent = mapViewportLocked
+    const showLockNotice = mapViewportLocked && Boolean(mapLockNoticeLabel);
+    elements.mapModeHint.classList.toggle("notice", showLockNotice);
+    // 操作バーは文字の折り返しで高さが変わるため、案内は実際の上端のすぐ上に出す。
+    const barTop = showLockNotice ? elements.mapWorkflowBar?.getBoundingClientRect().top : 0;
+    elements.mapModeHint.style.bottom = barTop ? `${Math.round(window.innerHeight - barTop + 8)}px` : "";
+    elements.mapModeHint.textContent = showLockNotice
+      ? `固定中のため${mapLockNoticeLabel}を選べません。「🔒 固定中」を押して「🔓 移動可」にしてから、もう一度タップしてください`
+      : mapViewportLocked
       ? "固定中 / 音量＋で移動可・編集バー表示"
       : mapToolMode === "view"
         ? "移動可・編集バー表示中 / 音量－で固定"
@@ -2952,12 +3006,52 @@ function hitMapPoint(event) {
     .sort((a, b) => a.distance - b.distance)[0] || null;
 }
 
-function selectHitMapPoint(hit) {
+function mapTargetRefLabel(ref) {
+  if (!ref) return "";
+  return ref.plotMode === "situation" ? `状況${ref.key}` : `No.${ref.key}`;
+}
+
+function showMapLockNotice(hit) {
+  const ref = mapTargetRefFromHit(hit);
+  if (!ref) return;
+  mapLockNoticeLabel = mapTargetRefLabel(ref);
+  clearTimeout(mapLockNoticeTimer);
+  mapLockNoticeTimer = setTimeout(() => {
+    mapLockNoticeLabel = "";
+    if (!elements.mapModal.hidden) renderMapModeControls();
+  }, 4000);
+  renderMapModeControls();
+}
+
+// 図面上の点をタップしたとき。固定中は理由を案内し、配置中・別番号の位置修正中は確認してから切り替える。
+function tapMapPoint(hit) {
+  if (!hit) return;
+  if (mapViewportLocked) {
+    showMapLockNotice(hit);
+    return;
+  }
+  if (selectHitMapPoint(hit)) {
+    renderMap();
+    return;
+  }
+  const hitRef = mapTargetRefFromHit(hit);
+  const currentRef = currentMapTargetRef();
+  if (!hitRef || sameMapTargetRef(hitRef, currentRef)) return;
+  const currentLabel = mapTargetRefLabel(currentRef);
+  const situation = !currentLabel ? "" : mapToolMode === "edit"
+    ? `いまは${currentLabel}の位置を修正中です。\n`
+    : `いまは${currentLabel}を配置中です。\n`;
+  if (!window.confirm(`${situation}${mapTargetRefLabel(hitRef)}の位置修正に切り替えますか？`)) return;
+  if (selectHitMapPoint(hit, true)) renderMap();
+}
+
+function selectHitMapPoint(hit, confirmed = false) {
   if (!hit || mapViewportLocked) return false;
   // 未配置番号の配置中に密集した既存番号へ誤って切り替わり、配置済みの点を動かしてしまうのを防ぐ。
-  if (mapToolMode === "plot" && !currentMapTarget()?.mapPoint) return false;
+  // 切り替えるのは tapMapPoint で確認を取ったとき(confirmed)だけ。
+  if (!confirmed && mapToolMode === "plot" && !currentMapTarget()?.mapPoint) return false;
   const hitRef = mapTargetRefFromHit(hit);
-  if (mapToolMode === "edit" && !sameMapTargetRef(hitRef, currentMapTargetRef())) return false;
+  if (!confirmed && mapToolMode === "edit" && !sameMapTargetRef(hitRef, currentMapTargetRef())) return false;
   if (hit.type === "rock") {
     mapPlotMode = "rock";
     activeRecordIndex = hit.index;
@@ -3503,18 +3597,16 @@ function endMapTouchPointer(event) {
     if (!activeMapPointers.size) mapTouchGesture = null;
     return;
   }
-  if (
-    mapTouchGesture &&
+  const isTap = mapTouchGesture &&
     mapTouchGesture.pointerId === event.pointerId &&
     !mapTouchGesture.moved &&
-    !mapViewportLocked &&
-    !["scale", "measure"].includes(mapToolMode)
-  ) {
-    const hit = mapTouchGesture.hit || hitMapPoint(event);
-    if (hit && selectHitMapPoint(hit)) renderMap();
-  }
+    event.type !== "pointercancel" &&
+    !["scale", "measure"].includes(mapToolMode);
+  const tappedHit = isTap ? mapTouchGesture.hit || hitMapPoint(event) : null;
   if (activeMapPointers.size < 2) mapPinchGesture = null;
   if (!activeMapPointers.size) mapTouchGesture = null;
+  // 確認画面が出ている間に指の状態が残らないよう、片付けてから処理する。
+  tapMapPoint(tappedHit);
 }
 
 function startMapPointer(event) {
@@ -3526,10 +3618,8 @@ function startMapPointer(event) {
     return;
   }
   if (!activeSite?.map) return;
-  if (mapViewportLocked) return;
   if (["scale", "measure"].includes(mapToolMode)) return;
-  const hit = hitMapPoint(event);
-  if (hit && selectHitMapPoint(hit)) renderMap();
+  tapMapPoint(hitMapPoint(event));
 }
 
 function moveMapPointer(event) {
@@ -4976,6 +5066,7 @@ function capacitorPlugin(name) {
 }
 
 function requestedHardwareKeyMode() {
+  if (window.__cameraTrial?.isOpen()) return "photo";
   if (activeAppView === "map" && elements.mapModal && !elements.mapModal.hidden && !mapReferenceSetupStep) return "map";
   if (activeAppView === "photo" && elements.photoPreviewModal?.hidden && !pendingPhotoPreview) return "photo";
   return "";
@@ -5010,6 +5101,11 @@ function nextRequiredRockPhotoKind(record = currentRecord()) {
 }
 
 async function handleHardwareVolumeKey(event) {
+  // カメラ試作を開いている間は、音量＋で試作の撮影だけを行う
+  if (window.__cameraTrial?.isOpen()) {
+    if (event?.key === "up") window.__cameraTrial.shoot();
+    return;
+  }
   if (hardwareKeyBusy) return;
   const key = event?.key;
   const mode = event?.mode;
@@ -6308,6 +6404,11 @@ elements.settingMapScaleDisplay?.addEventListener("change", (event) => {
   appSettings.mapScaleDisplay = ["grid", "gridOnly"].includes(event.target.value) ? event.target.value : "ruler";
   saveAppSettings();
   renderMap();
+});
+if (elements.settingCameraConfirmSeconds) elements.settingCameraConfirmSeconds.value = String(appSettings.cameraConfirmSeconds);
+elements.settingCameraConfirmSeconds?.addEventListener("change", (event) => {
+  appSettings.cameraConfirmSeconds = Number(event.target.value);
+  saveAppSettings();
 });
 if (elements.settingMapGridSpacing) elements.settingMapGridSpacing.value = appSettings.mapGridSpacing;
 elements.settingMapGridSpacing?.addEventListener("change", (event) => {

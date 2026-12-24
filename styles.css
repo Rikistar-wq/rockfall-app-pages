@@ -1838,6 +1838,15 @@ body.map-open {
   pointer-events: none;
 }
 
+.map-mode-hint.notice {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #a94e17;
+  font-size: 14px;
+  line-height: 1.5;
+  text-shadow: none;
+}
+
 .site-modal[hidden] {
   display: none;
 }
@@ -2590,4 +2599,428 @@ body.keypad-hidden .bottom-keypad {
 
 .map-ruler-canvas[hidden] {
   display: none;
+}
+
+/* アプリ内カメラ画面(試作) */
+.camera-trial {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  grid-template: "title close" auto "view view" auto "kinds kinds" auto "foot foot" 1fr / 1fr auto;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background: #101513;
+  color: #fff;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.camera-trial [hidden],
+.camera-trial[hidden] {
+  display: none !important;
+}
+
+.camera-trial button {
+  min-height: 44px;
+  border: 0;
+  border-radius: 8px;
+  background: #26302c;
+  color: #fff;
+  font: inherit;
+  font-weight: 800;
+  touch-action: manipulation;
+}
+
+.camera-trial-title {
+  grid-area: title;
+  padding: 8px 12px;
+}
+
+.camera-trial-title strong {
+  display: block;
+  font-size: 20px;
+}
+
+.camera-trial small {
+  color: #c9d6d0;
+  font-size: 12px;
+}
+
+.camera-trial .camera-trial-close {
+  grid-area: close;
+  align-self: center;
+  margin-right: 12px;
+  padding: 0 18px;
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  background: none;
+}
+
+.camera-trial-view {
+  position: relative;
+  grid-area: view;
+  justify-self: center;
+  width: min(100%, calc((100dvh - 260px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * 0.75));
+  aspect-ratio: 3 / 4;
+  overflow: hidden;
+  background: #000;
+}
+
+.camera-trial-view > video,
+.camera-trial-view > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.camera-trial-notice {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  margin: 0;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: #0d6b55;
+  font-weight: 800;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+.camera-trial-error {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 14px;
+  padding: 20px;
+  background: #101513;
+  text-align: center;
+}
+
+.camera-trial-error button {
+  padding: 0 20px;
+}
+
+.camera-trial-zoom {
+  position: absolute;
+  right: 0;
+  bottom: 10px;
+  left: 0;
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+
+.camera-trial .camera-trial-zoom button {
+  padding: 0 14px;
+  border-radius: 22px;
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.camera-trial .camera-trial-zoom button.selected,
+.camera-trial .camera-trial-kinds button.selected {
+  background: #fff;
+  color: #0d6b55;
+}
+
+.camera-trial-strip {
+  position: absolute;
+  top: 56px;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 0 8px 8px 0;
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.camera-trial-strip img,
+.camera-trial-last img {
+  width: 48px;
+  height: 48px;
+  border: 2px solid #fff;
+  border-radius: 7px;
+  object-fit: cover;
+}
+
+.camera-trial-count {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: 12px 14px;
+  background: rgba(0, 0, 0, 0.72);
+}
+
+.camera-trial-count div {
+  height: 8px;
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.camera-trial-count i {
+  display: block;
+  height: 100%;
+  background: #5fd3ab;
+  transform-origin: left;
+}
+
+@keyframes camera-trial-count {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+.camera-trial-kinds {
+  grid-area: kinds;
+  display: flex;
+  gap: 5px;
+  padding: 8px 6px;
+}
+
+.camera-trial .camera-trial-kinds button {
+  flex: 1 1 auto;
+  padding: 0 4px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.camera-trial .camera-trial-kinds button.done:not(.selected) {
+  color: #7fe0bd;
+}
+
+.camera-trial-foot {
+  grid-area: foot;
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  gap: 10px;
+  padding: 0 12px;
+}
+
+.camera-trial .camera-trial-last {
+  display: grid;
+  justify-items: center;
+  width: 80px;
+  background: none;
+}
+
+.camera-trial .camera-trial-shutter {
+  flex: none;
+  width: 76px;
+  height: 76px;
+  border: 4px solid #101513;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 4px #fff;
+}
+
+.camera-trial .camera-trial-shutter:active {
+  background: #b9c7c1;
+}
+
+.camera-trial .camera-trial-shutter:disabled {
+  opacity: 0.35;
+}
+
+.camera-trial-info {
+  width: 80px;
+  text-align: center;
+}
+
+.camera-trial .camera-trial-retake,
+.camera-trial .camera-trial-next {
+  display: none;
+  flex: 1;
+  min-height: 64px;
+  font-size: 18px;
+}
+
+.camera-trial .camera-trial-retake {
+  background: #fff;
+  color: #a94e17;
+}
+
+.camera-trial .camera-trial-next {
+  background: #0d6b55;
+}
+
+.camera-trial.confirming .camera-trial-foot > * {
+  display: none;
+}
+
+.camera-trial.confirming .camera-trial-foot > .camera-trial-retake,
+.camera-trial.confirming .camera-trial-foot > .camera-trial-next {
+  display: block;
+}
+
+.camera-trial-review {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: 8px;
+  padding: calc(8px + env(safe-area-inset-top)) 10px calc(8px + env(safe-area-inset-bottom));
+  background: #101513;
+}
+
+.camera-trial-review > div:first-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.camera-trial-review button {
+  flex: none;
+  padding: 0 18px;
+}
+
+.camera-trial-review-image {
+  min-height: 0;
+  overflow: auto;
+}
+
+.camera-trial-review-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.camera-trial-review-image img.actual {
+  width: auto;
+  max-width: none;
+  height: auto;
+}
+
+@media (orientation: landscape) {
+  .camera-trial {
+    grid-template: "title view close" auto "kinds view foot" 1fr / 116px 1fr 132px;
+  }
+
+  .camera-trial-title {
+    padding: 8px;
+  }
+
+  .camera-trial-title strong {
+    font-size: 16px;
+  }
+
+  .camera-trial .camera-trial-close {
+    justify-self: center;
+    margin: 10px 0 0;
+  }
+
+  .camera-trial-view {
+    align-self: center;
+    width: min(100%, calc((100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * 4 / 3));
+    aspect-ratio: 4 / 3;
+  }
+
+  .camera-trial-kinds {
+    flex-direction: column;
+  }
+
+  .camera-trial-foot {
+    flex-direction: column-reverse;
+    padding: 8px;
+  }
+
+  .camera-trial-info {
+    display: none;
+  }
+
+  .camera-trial .camera-trial-retake,
+  .camera-trial .camera-trial-next {
+    width: 100%;
+  }
+}
+
+/* 番号ごとの入力状況(記帳画面) */
+.record-pill.input-pill {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  min-height: 42px;
+  line-height: 1.2;
+}
+
+.record-pill.input-pill small {
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.record-pill.input-pill.input-done:not(.active) {
+  border-color: var(--accent);
+  background: #dcefe8;
+  color: var(--accent-strong);
+}
+
+.record-pill.input-pill.input-part {
+  border-color: #d9a06f;
+  color: var(--warn);
+}
+
+.record-pill.input-pill.active {
+  color: #fff;
+}
+
+.record-pill.input-pill.input-part.active {
+  border-color: var(--warn);
+  background: var(--warn);
+}
+
+.active-record > button {
+  grid-row: 1 / span 2;
+}
+
+.active-record > #next-record {
+  grid-column: 3;
+}
+
+/* 状況を1行足しても、下の入力欄がキーパッドに隠れないよう高さを増やさない */
+.active-record:has(.record-input-status:not([hidden])) {
+  row-gap: 0;
+  margin-bottom: 8px;
+  padding: 1px 6px;
+}
+
+.active-record:has(.record-input-status:not([hidden])) > span {
+  font-size: 18px;
+  line-height: 1.2;
+}
+
+.record-input-status {
+  grid-row: 2;
+  grid-column: 2;
+  overflow: hidden;
+  color: var(--warn);
+  font-size: 13px;
+  line-height: 1.3;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.active-record > span {
+  grid-row: 1;
+  grid-column: 2;
+}
+
+.record-input-status[hidden] {
+  display: none;
+}
+
+.active-record.input-done {
+  border-color: var(--accent);
+  background: #dcefe8;
+}
+
+.active-record.input-done .record-input-status {
+  color: var(--accent-strong);
 }
