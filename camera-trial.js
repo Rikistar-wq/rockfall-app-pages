@@ -42,12 +42,11 @@
         <p class="camera-trial-notice" data-ct="notice" role="status" hidden></p>
         <div class="camera-trial-error" data-ct="error" hidden><p data-ct="errorText"></p><button data-ct="retry" type="button">もう一度開く</button></div>
         <div class="camera-trial-zoom" data-ct="zoom"></div>
-        <div class="camera-trial-strip" data-ct="strip" hidden></div>
         <div class="camera-trial-count" data-ct="count" hidden><strong data-ct="countText"></strong><div><i data-ct="countBar"></i></div></div>
       </div>
       <div class="camera-trial-kinds" data-ct="kinds"></div>
       <div class="camera-trial-foot">
-        <button class="camera-trial-last" data-ct="last" type="button"><span data-ct="lastImage"></span><small data-ct="lastText"></small></button>
+        <button class="camera-trial-list-button" data-ct="list" type="button">写真を見る<small data-ct="listCount"></small></button>
         <button class="camera-trial-shutter" data-ct="shutter" type="button" aria-label="撮影"></button>
         <small class="camera-trial-info">試作<br>写真は<br>残りません</small>
         <button class="camera-trial-retake" data-ct="retake" type="button">撮り直す</button>
@@ -55,8 +54,9 @@
       </div>
       <div class="camera-trial-review" data-ct="review" hidden>
         <div><small data-ct="reviewText"></small><button data-ct="reviewClose" type="button">戻る</button></div>
-        <div class="camera-trial-review-image"><img data-ct="reviewImage" alt="撮った写真"></div>
-        <small>写真を押すと、保存される大きさ(実寸)と全体表示を切り替えます</small>
+        <div class="camera-trial-review-list" data-ct="reviewList"></div>
+        <div class="camera-trial-review-image" data-ct="reviewDetail" hidden><img data-ct="reviewImage" alt="撮った写真"></div>
+        <small data-ct="reviewHint"></small>
       </div>`;
     document.body.append(root);
     ui = Object.fromEntries([...root.querySelectorAll("[data-ct]")].map((element) => [element.dataset.ct, element]));
@@ -65,8 +65,15 @@
     ui.shutter.addEventListener("click", shoot);
     ui.retake.addEventListener("click", retake);
     ui.next.addEventListener("click", commit);
-    ui.last.addEventListener("click", showReview);
-    ui.reviewClose.addEventListener("click", () => { ui.review.hidden = true; });
+    ui.list.addEventListener("click", showList);
+    ui.reviewClose.addEventListener("click", () => {
+      if (ui.reviewDetail.hidden) ui.review.hidden = true;
+      else showList();
+    });
+    ui.reviewList.addEventListener("click", (event) => {
+      const button = event.target.closest("button");
+      if (button) showPhoto(shots[Number(button.dataset.index)]);
+    });
     ui.reviewImage.addEventListener("click", () => ui.reviewImage.classList.toggle("actual"));
     ui.kinds.addEventListener("click", (event) => {
       const id = event.target.closest("button")?.dataset.kind;
@@ -105,6 +112,7 @@
     shots = [];
     ui.frozen.removeAttribute("src");
     ui.reviewImage.removeAttribute("src");
+    ui.reviewList.innerHTML = "";
     root.hidden = true;
     document.body.classList.remove("camera-trial-open");
     syncHardwareKeyMode();
@@ -180,12 +188,11 @@
     render();
   }
 
-  // 画面に見えている範囲(縦3:4・横4:3)だけを切り出し、本番と同じ規格・圧縮で写真にする
+  // スマホを縦に持っても横長(4:3)で撮る。画面に見えている範囲だけを切り出し、本番と同じ規格・圧縮で写真にする
   function captureFrame() {
     const video = ui.video;
-    const view = ui.view.getBoundingClientRect();
-    if (!stream || !video.videoWidth || !view.width) return null;
-    const ratio = view.width >= view.height ? 4 / 3 : 3 / 4;
+    if (!stream || !video.videoWidth) return null;
+    const ratio = 4 / 3;
     let width = Math.min(video.videoWidth, video.videoHeight * ratio);
     let height = width / ratio;
     if (!zoomByLens && zoom > 1) {
@@ -265,24 +272,34 @@
     render();
   }
 
-  function showReview() {
-    const photo = shots[shots.length - 1];
-    if (!photo || pending) return;
-    ui.reviewImage.classList.remove("actual");
-    ui.reviewImage.src = photo.dataUrl;
-    ui.reviewText.textContent = `${kindLabel(photo.kind)}　${photo.width}x${photo.height} / ${formatBytes(estimateDataUrlBytes(photo.dataUrl))}（カメラ ${photo.source}）`;
+  function photoLabel(photo) {
+    const same = shots.filter((shot) => shot.kind === photo.kind);
+    return requiredKinds.includes(photo.kind) ? kindLabel(photo.kind) : `${kindLabel(photo.kind)} ${same.indexOf(photo) + 1}枚目`;
+  }
+
+  function showList() {
+    if (!shots.length || pending) return;
+    ui.reviewList.innerHTML = shots.map((photo, index) => `<button type="button" data-index="${index}"><img src="${photo.dataUrl}" alt="">${photoLabel(photo)}</button>`).join("");
+    ui.reviewText.textContent = `撮った写真 ${shots.length}枚`;
+    ui.reviewHint.textContent = "写真を押すと大きく表示します";
+    ui.reviewList.hidden = false;
+    ui.reviewDetail.hidden = true;
     ui.review.hidden = false;
   }
 
-  function thumbnail(photo) {
-    return `<img src="${photo.dataUrl}" alt="">`;
+  function showPhoto(photo) {
+    if (!photo) return;
+    ui.reviewList.hidden = true;
+    ui.reviewDetail.hidden = false;
+    ui.reviewHint.textContent = "写真を押すと、保存される大きさ(実寸)と全体表示を切り替えます";
+    ui.reviewImage.classList.remove("actual");
+    ui.reviewImage.src = photo.dataUrl;
+    ui.reviewText.textContent = `${photoLabel(photo)}　${photo.width}x${photo.height} / ${formatBytes(estimateDataUrlBytes(photo.dataUrl))}（カメラ ${photo.source}）`;
   }
 
   function render() {
     if (!isOpen) return;
     const has = (id) => shots.some((shot) => shot.kind === id);
-    const last = shots[shots.length - 1];
-    const multi = shots.filter((shot) => shot.kind === "multi");
     const range = zoomRange();
     const zooms = range && range.min < 1 ? [Math.max(0.5, Math.ceil(range.min * 10) / 10), 1, 2] : [1, 2];
     root.classList.toggle("confirming", Boolean(pending));
@@ -295,11 +312,8 @@
     ui.count.hidden = !pending;
     ui.zoom.hidden = Boolean(pending) || !stream;
     ui.shutter.disabled = !stream;
-    ui.strip.hidden = kind !== "multi" || !multi.length || Boolean(pending);
-    ui.strip.innerHTML = ui.strip.hidden ? "" : `${multi.slice(-4).map(thumbnail).join("")}<b>${multi.length}枚</b>`;
-    ui.last.disabled = !last;
-    ui.lastImage.innerHTML = last ? thumbnail(last) : "";
-    ui.lastText.textContent = last ? "直前の写真" : "まだなし";
+    ui.list.disabled = !shots.length;
+    ui.listCount.textContent = shots.length ? `${shots.length}枚` : "まだなし";
   }
 
   // 別のアプリへ移った間はカメラを手放し、戻ったら開き直す

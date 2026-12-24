@@ -6399,6 +6399,8 @@ elements.changeMap?.addEventListener("click", requestMapFileSelection);
 elements.settingBackupStep.value = String(appSettings.backupStep);
 elements.settingZipBatchSize.value = String(appSettings.zipBatchSize);
 elements.settingImportConcurrency.value = String(appSettings.importConcurrency);
+// iPhone用のWeb版は記帳だけに使う(依頼者の指示)。機能は止めず、ホームに表記だけ出す
+document.querySelector("#web-version-notice").hidden = Boolean(window.Capacitor?.isNativePlatform?.());
 if (elements.settingMapScaleDisplay) elements.settingMapScaleDisplay.value = appSettings.mapScaleDisplay;
 elements.settingMapScaleDisplay?.addEventListener("change", (event) => {
   appSettings.mapScaleDisplay = ["grid", "gridOnly"].includes(event.target.value) ? event.target.value : "ruler";

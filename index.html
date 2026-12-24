@@ -11,7 +11,7 @@
     <link rel="manifest" href="manifest.webmanifest">
     <link rel="icon" href="icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="icon.svg">
-    <link rel="stylesheet" href="styles.css?v=62-field-first-49">
+    <link rel="stylesheet" href="styles.css?v=62-field-first-50">
     <style>
       .map-crosshair {
         position: fixed !important;
@@ -33,6 +33,7 @@
       </header>
 
       <section class="home-panel app-view" id="home-panel" data-app-view="home" hidden>
+        <p class="web-version-notice" id="web-version-notice" hidden><strong>Web版は記帳用です。記帳（Excel出力を含む）以外はできません。</strong>写真・図面・GPSなどは、Androidアプリを使ってください。</p>
         <div class="home-hero">
           <div>
             <p class="summary-title">現在の現場</p>
@@ -278,6 +279,7 @@
           <button class="small-button neutral-button" id="site-button" type="button">現場を選択・変更</button>
           <button class="small-button neutral-button" id="change-map" type="button">図面を設定・変更</button>
           <button class="small-button neutral-button" id="open-camera-trial" type="button">カメラ試作を試す</button>
+          <button class="small-button neutral-button" id="open-gps-trial" type="button">GPS試作を試す</button>
           <button class="small-button neutral-button" id="backup-site" type="button">バックアップ</button>
           <button class="small-button neutral-button" id="import-csv-site" type="button">CSV取込</button>
           <button class="small-button neutral-button" id="import-site-zip" type="button">現場ZIP一式取込</button>
@@ -514,10 +516,11 @@
 
       if (new URLSearchParams(location.search).has("debug")) showLocalDebug("local page boot");
     </script>
-    <script src="app.js?v=62-field-first-59"></script>
+    <script src="app.js?v=62-field-first-60"></script>
     <script src="patch-v41.js?v=62-field-first-37"></script>
     <script src="tutorial.js?v=62-field-first-10"></script>
-    <script src="camera-trial.js?v=62-field-first-1"></script>
+    <script src="camera-trial.js?v=62-field-first-2"></script>
+    <script src="gps-trial.js?v=62-field-first-1"></script>
     <script>
       (() => {
         // app.js の描画・タップ判定を同じ実装に固定する。以下は旧版読込失敗時だけのフォールバック。

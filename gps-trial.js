@@ -1,0 +1,853 @@
+// GPSで歩いたルートを地図と平面図に重ねる画面の試作。設定画面の「GPS試作を試す」からだけ開く。
+// ルートはメモリ上にだけ置き、閉じると消す。本番の記録・図面・保存処理には触れない(図面と落石位置は読むだけ)。
+// 平面図の位置合わせだけは、現地でやり直さずに済むよう専用のキーで端末に残す(バックアップ・出力には入らない)。
+;(() => {
+  const tileSize = 256;
+  const tileBase = "https://cyberjapandata.gsi.go.jp/xyz";
+  const layers = {
+    std: { path: "std", ext: "png", maxZoom: 18 },
+    photo: { path: "seamlessphoto", ext: "jpg", maxZoom: 18 },
+    shade: { path: "hillshademap", ext: "png", maxZoom: 16 }
+  };
+  const styles = [
+    { id: "relief", label: "地形", draw: [["std", 1, "source-over"], ["shade", 0.4, "multiply"]] },
+    { id: "std", label: "地図", draw: [["std", 1, "source-over"]] },
+    { id: "photo", label: "写真", draw: [["photo", 1, "source-over"]] },
+    { id: "none", label: "なし", draw: [] }
+  ];
+  const alignKey = "rockfall-plan-align-trial-v1";
+  const measureMs = 30000;
+  const worldZoom = 20;
+  const maxZoom = 22;
+  const minAlignMeters = 20;
+  const gapMs = 60000;
+  const maxAccuracy = 50;
+
+  let root = null;
+  let ui = {};
+  let isOpen = false;
+  let style = "relief";
+  let view = { lat: 36.2, lon: 138.2, zoom: 5 };
+  let follow = true;
+  let track = [];
+  let current = null;
+  let sample = false;
+  let recording = false;
+  let resumed = false;
+  let recordedMs = 0;
+  let startedAt = 0;
+  let watchId = null;
+  let clockTimer = 0;
+  let wakeLock = null;
+  let drawFrame = 0;
+  let pointers = new Map();
+  let pinch = null;
+  const tiles = new Map();
+  // 平面図。align は図面の画素から地図の座標への変換、planView は位置合わせ中の図面の見え方
+  let plan = null;
+  let align = null;
+  let layersShown = { plan: true, route: true, me: true, rocks: true };
+  let planOpacity = 0.9;
+  let layersOpen = false;
+  let aligning = null;
+  let planView = { x: 0, y: 0, scale: 1 };
+  let measure = null;
+
+  const project = (lat, lon, zoom) => {
+    const size = tileSize * 2 ** zoom;
+    const sin = Math.sin((lat * Math.PI) / 180);
+    return { x: ((lon + 180) / 360) * size, y: (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * size };
+  };
+  const unproject = (x, y, zoom) => {
+    const size = tileSize * 2 ** zoom;
+    return { lat: (Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / size))) * 180) / Math.PI, lon: (x / size) * 360 - 180 };
+  };
+  const distance = (a, b) => {
+    const rad = Math.PI / 180;
+    const h = Math.sin(((b.lat - a.lat) * rad) / 2) ** 2 +
+      Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(((b.lon - a.lon) * rad) / 2) ** 2;
+    return 12742000 * Math.asin(Math.min(1, Math.sqrt(h)));
+  };
+  const metersPerWorldPixel = (lat) => (156543.03392 * Math.cos((lat * Math.PI) / 180)) / 2 ** worldZoom;
+
+  function readAlignStore() {
+    try {
+      return JSON.parse(localStorage.getItem(alignKey)) || {};
+    } catch {
+      return {};
+    }
+  }
+
+  function writeAlign(entry) {
+    try {
+      localStorage.setItem(alignKey, JSON.stringify({ ...readAlignStore(), [plan.key]: { ...readAlignStore()[plan.key], ...entry } }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // 図面の10m基準線から、図面1画素が何mかを求める。基準線がなければ 0
+  function planMetersPerPixel(map, width, height) {
+    const line = map.reference?.start ? [map.reference.start, map.reference.end] : map.reference?.center ? [map.reference.center, map.reference.up] : null;
+    const pixels = line ? Math.hypot((line[1].x - line[0].x) * width, (line[1].y - line[0].y) * height) : 0;
+    return pixels > 0 ? map.reference.distance / pixels : 0;
+  }
+
+  async function loadPlan() {
+    plan = null;
+    align = null;
+    const map = activeSite?.map;
+    if (!map?.dataUrl) return;
+    const image = await mapImage();
+    if (!isOpen || activeSite?.map !== map) return;
+    const width = image.naturalWidth || image.width;
+    const height = image.naturalHeight || image.height;
+    plan = {
+      image, width, height,
+      // 図面を差し替えたら前の位置合わせを使わない
+      key: [activeSiteId, currentMapSheet(), map.sourceName, width, height, map.dataUrl.length].join("|"),
+      metersPerPixel: planMetersPerPixel(map, width, height),
+      rocks: records.filter((record) => mapPointMatchesCurrentPage(record.mapPoint)).map((record) => ({ no: record.no, x: record.mapPoint.x * width, y: record.mapPoint.y * height }))
+    };
+    align = solveAlign(readAlignStore()[plan.key]?.points);
+  }
+
+  // 2か所の「図面上の位置」と「GPSの位置」から、向き・大きさ・場所を決める。
+  // 10m基準線があれば大きさは図面側を信じ、GPSの距離は確かめにだけ使う。
+  function solveAlign(points) {
+    if (!plan || points?.length !== 2) return null;
+    const [a, b] = points.map((point) => ({ ...point, px: point.x * plan.width, py: point.y * plan.height, world: project(point.lat, point.lon, worldZoom) }));
+    const dx = b.px - a.px;
+    const dy = b.py - a.py;
+    const wx = b.world.x - a.world.x;
+    const wy = b.world.y - a.world.y;
+    const pixels = Math.hypot(dx, dy);
+    const worldPixels = Math.hypot(wx, wy);
+    if (!pixels || !worldPixels) return null;
+    const perWorld = metersPerWorldPixel((a.lat + b.lat) / 2);
+    const scale = plan.metersPerPixel ? plan.metersPerPixel / perWorld : worldPixels / pixels;
+    const angle = Math.atan2(wy, wx) - Math.atan2(dy, dx);
+    return {
+      re: scale * Math.cos(angle), im: scale * Math.sin(angle),
+      px: (a.px + b.px) / 2, py: (a.py + b.py) / 2,
+      wx: (a.world.x + b.world.x) / 2, wy: (a.world.y + b.world.y) / 2,
+      planMeters: plan.metersPerPixel * pixels,
+      gpsMeters: worldPixels * perWorld
+    };
+  }
+
+  function planToLatLon(px, py, by = align) {
+    const dx = px - by.px;
+    const dy = py - by.py;
+    return unproject(by.wx + dx * by.re - dy * by.im, by.wy + dx * by.im + dy * by.re, worldZoom);
+  }
+
+  const trackLength = () => track.reduce((total, point, index) => total + (index ? distance(track[index - 1], point) : 0), 0);
+  const elapsedMs = () => recordedMs + (recording ? Date.now() - startedAt : 0);
+
+  function build() {
+    root = document.createElement("div");
+    root.className = "gps-trial";
+    root.id = "gps-trial";
+    root.hidden = true;
+    root.innerHTML = `
+      <canvas data-gps="canvas"></canvas>
+      <div class="gps-trial-head" data-gps="head"><div><strong data-gps="title"></strong><small data-gps="subtitle"></small></div><button data-gps="close" type="button">終了</button></div>
+      <div class="gps-trial-styles" data-gps="styles"></div>
+      <div class="gps-trial-side">
+        <button data-gps="zoomIn" type="button" aria-label="拡大">＋</button>
+        <button data-gps="zoomOut" type="button" aria-label="縮小">－</button>
+        <button data-gps="locate" type="button">現在地</button>
+        <button data-gps="toPlan" type="button">図面へ</button>
+        <button data-gps="layersButton" type="button">表示</button>
+      </div>
+      <div class="gps-trial-layers" data-gps="layers">
+        <label><input type="checkbox" data-layer="plan">平面図</label>
+        <label class="gps-trial-opacity">図面の濃さ<input data-gps="opacity" type="range" min="20" max="100" step="5"></label>
+        <label><input type="checkbox" data-layer="route">歩いたルート</label>
+        <label><input type="checkbox" data-layer="me">現在地</label>
+        <label><input type="checkbox" data-layer="rocks">落石の番号</label>
+      </div>
+      <div class="gps-trial-foot" data-gps="foot">
+        <a data-gps="credit" href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイルにルートを追記</a>
+        <p data-gps="message" role="status"></p>
+        <div class="gps-trial-bar" data-gps="bar"><i></i></div>
+        <dl data-gps="stats"><div><dt>距離</dt><dd data-gps="distance"></dd></div><div><dt>時間</dt><dd data-gps="time"></dd></div><div><dt>GPSの誤差</dt><dd data-gps="accuracy"></dd></div></dl>
+        <div class="gps-trial-actions" data-gps="mainActions"><button data-gps="record" type="button"></button><button data-gps="alignStart" type="button"></button><button data-gps="sample" type="button">見本を見る</button></div>
+        <div class="gps-trial-actions" data-gps="alignActions"><button data-gps="alignBack" type="button"></button><button data-gps="alignMain" type="button"></button></div>
+      </div>`;
+    document.body.append(root);
+    ui = Object.fromEntries([...root.querySelectorAll("[data-gps]")].map((element) => [element.dataset.gps, element]));
+    ui.close.addEventListener("click", close);
+    ui.alignStart.addEventListener("click", startAlign);
+    ui.alignBack.addEventListener("click", alignBack);
+    ui.alignMain.addEventListener("click", alignMain);
+    ui.toPlan.addEventListener("click", () => {
+      follow = false;
+      showWholePlan();
+      render();
+    });
+    ui.layersButton.addEventListener("click", () => {
+      layersOpen = !layersOpen;
+      render();
+    });
+    ui.layers.addEventListener("input", (event) => {
+      if (event.target === ui.opacity) planOpacity = Number(ui.opacity.value) / 100;
+      else layersShown[event.target.dataset.layer] = event.target.checked;
+      requestDraw();
+    });
+    window.addEventListener("offline", render);
+    ui.record.addEventListener("click", () => (recording ? stopRecording() : startRecording()));
+    ui.sample.addEventListener("click", showSample);
+    ui.zoomIn.addEventListener("click", () => zoomBy(1));
+    ui.zoomOut.addEventListener("click", () => zoomBy(-1));
+    ui.locate.addEventListener("click", () => {
+      follow = true;
+      if (sample) clearSample();
+      if (watchId === null) startWatch();
+      moveToCurrent();
+      render();
+    });
+    ui.styles.addEventListener("click", (event) => {
+      const id = event.target.closest("button")?.dataset.style;
+      if (!id) return;
+      style = id;
+      render();
+    });
+    ui.canvas.addEventListener("pointerdown", pointerDown);
+    ui.canvas.addEventListener("pointermove", pointerMove);
+    ui.canvas.addEventListener("pointerup", pointerEnd);
+    ui.canvas.addEventListener("pointercancel", pointerEnd);
+    ui.canvas.addEventListener("wheel", (event) => {
+      event.preventDefault();
+      zoomBy(event.deltaY < 0 ? 0.5 : -0.5, { x: event.offsetX, y: event.offsetY });
+    }, { passive: false });
+    window.addEventListener("resize", requestDraw);
+    window.addEventListener("online", () => { for (const [key, tile] of tiles) if (tile.failed) tiles.delete(key); render(); });
+  }
+
+  async function open() {
+    if (isOpen) return;
+    if (!root) build();
+    isOpen = true;
+    track = [];
+    current = null;
+    sample = false;
+    recordedMs = 0;
+    follow = true;
+    layersOpen = false;
+    aligning = null;
+    root.hidden = false;
+    setMessage("現在地を調べています…");
+    startWatch();
+    render();
+    try {
+      await loadPlan();
+    } catch {
+      plan = null;
+    }
+    if (align && !current) showWholePlan();
+    render();
+  }
+
+  function close() {
+    if (track.length > 1 && !sample && !window.confirm("試作のため、記録したルートは残りません。終了しますか？")) return;
+    cancelMeasure();
+    aligning = null;
+    if (recording) stopRecording();
+    if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+    watchId = null;
+    isOpen = false;
+    plan = null;
+    align = null;
+    track = [];
+    current = null;
+    pointers.clear();
+    pinch = null;
+    tiles.clear();
+    root.hidden = true;
+  }
+
+  function setMessage(text) {
+    ui.message.textContent = text;
+  }
+
+  function startWatch() {
+    if (!navigator.geolocation) {
+      setMessage("この端末・開き方ではGPSを使えません。");
+      return;
+    }
+    watchId = navigator.geolocation.watchPosition(onPosition, onPositionError, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
+  }
+
+  function onPositionError(error) {
+    if (!isOpen || sample) return;
+    if (error.code === 1) {
+      if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+      watchId = null;
+      if (recording) stopRecording();
+      cancelMeasure();
+      render();
+      setMessage("位置情報の使用が許可されていません。端末の設定で「落石調査」に位置情報を許可してください。");
+      return;
+    }
+    setMessage("GPSを受信できません。空の開けた場所で少し待ってください。");
+  }
+
+  function onPosition(position) {
+    if (!isOpen) return;
+    const point = { lat: position.coords.latitude, lon: position.coords.longitude, accuracy: position.coords.accuracy, time: Date.now() };
+    const first = !current;
+    current = point;
+    if (recording) addTrackPoint(point);
+    if (measure && point.accuracy <= maxAccuracy) measure.samples.push(point);
+    if (sample) return;
+    if (aligning) {
+      if (first) view = { lat: point.lat, lon: point.lon, zoom: align ? 18 : 16 };
+      renderStats();
+      return;
+    }
+    if (follow) {
+      if (first) view.zoom = align ? 18 : 16;
+      moveToCurrent();
+    }
+    if (point.accuracy > maxAccuracy) setMessage(`誤差が大きいため、ルートに入れていません（約${Math.round(point.accuracy)}m）。`);
+    else setMessage(recording ? "記録中。画面を消すと記録が止まります。" : "「記録を始める」を押すと、歩いたルートを線で出します。");
+    render();
+  }
+
+  // 立ち止まっている間のふらつきを線にしないよう、誤差に応じた距離を動いたときだけ足す
+  function addTrackPoint(point) {
+    if (point.accuracy > maxAccuracy) return;
+    const last = track[track.length - 1];
+    if (last && distance(last, point) < Math.max(3, Math.min(10, point.accuracy / 2))) {
+      last.seen = point.time;
+      return;
+    }
+    track.push({ ...point, gap: Boolean(last) && (resumed || point.time - (last.seen || last.time) > gapMs) });
+    resumed = false;
+  }
+
+  async function startRecording() {
+    if (sample) clearSample();
+    if (watchId === null) startWatch();
+    // 止めていた間は歩いた道が分からないので、つなぎ目を点線にする
+    resumed = track.length > 0;
+    recording = true;
+    startedAt = Date.now();
+    follow = true;
+    if (current && Date.now() - current.time < 10000) addTrackPoint({ ...current, time: Date.now() });
+    clockTimer = setInterval(renderStats, 1000);
+    setMessage("記録中。画面を消すと記録が止まります。");
+    render();
+    keepScreenOn();
+  }
+
+  function stopRecording() {
+    recordedMs = elapsedMs();
+    recording = false;
+    clearInterval(clockTimer);
+    wakeLock?.release?.().catch(() => {});
+    wakeLock = null;
+    setMessage("記録を止めました。");
+    render();
+  }
+
+  async function keepScreenOn() {
+    try {
+      const lock = await navigator.wakeLock?.request("screen");
+      if (recording) wakeLock = lock;
+      else lock?.release();
+    } catch {}
+  }
+
+  // 歩かなくても見え方を確かめられるよう、架空のルートを出す
+  function showSample() {
+    if (recording) return;
+    if (track.length > 1 && !sample && !window.confirm("記録したルートを消して、見本を表示しますか？")) return;
+    sample = true;
+    follow = false;
+    const now = Date.now();
+    if (plan) {
+      // 事務所でも見え方が分かるよう、図面を架空の場所に置く。保存してある位置合わせは変えない
+      const scale = (plan.metersPerPixel || 250 / plan.width) / metersPerWorldPixel(35.6293);
+      const at = project(35.6293, 139.2415, worldZoom);
+      align = { re: scale, im: 0, px: plan.width / 2, py: plan.height / 2, wx: at.x, wy: at.y };
+    }
+    track = Array.from({ length: 70 }, (_, i) => {
+      const t = i / 69;
+      if (plan) {
+        const spot = planToLatLon(plan.width * (0.66 - t * 0.28 + Math.sin(t * 9) * 0.05), plan.height * (0.85 - t * 0.55 + Math.sin(t * 17) * 0.02));
+        return { ...spot, accuracy: 6, time: now + i * 40000, gap: i === 48 };
+      }
+      return {
+        lat: 35.6262 + t * 0.0062 + Math.sin(t * 13) * 0.00055 + Math.sin(t * 31) * 0.00018,
+        lon: 139.2462 - t * 0.0098 + Math.cos(t * 11) * 0.0007,
+        accuracy: 6,
+        time: now + i * 40000,
+        gap: i === 48
+      };
+    }).filter((point, i) => i <= 40 || i >= 48);
+    view = { lat: 35.6293, lon: 139.2415, zoom: 15 };
+    if (plan) showWholePlan();
+    setMessage(plan ? "見本です。図面の場所・ルートは架空です。点線は記録が途切れた区間です。" : "見本のルートです（架空）。点線は、記録が途切れた区間です。");
+    render();
+  }
+
+  function clearSample() {
+    sample = false;
+    track = [];
+    recordedMs = 0;
+    align = plan ? solveAlign(readAlignStore()[plan.key]?.points) : null;
+    if (current) view.zoom = align ? 18 : 16;
+  }
+
+  function showWholePlan() {
+    if (!align) return;
+    const zoom = Math.log2((0.95 * Math.min(ui.canvas.clientWidth / plan.width, (ui.canvas.clientHeight * 0.6) / plan.height)) / Math.hypot(align.re, align.im)) + worldZoom;
+    view = { ...planToLatLon(plan.width / 2, plan.height / 2), zoom: Math.max(4, Math.min(maxZoom, zoom)) };
+  }
+
+  // ---- 位置合わせ(現地で2か所) ----
+  function startAlign() {
+    if (!plan) {
+      window.alert("この現場には平面図がありません。先に図面を読み込んでください。");
+      return;
+    }
+    if (sample) clearSample();
+    if (watchId === null) startWatch();
+    const draft = readAlignStore()[plan.key]?.draft;
+    aligning = { points: draft ? [draft] : [] };
+    layersOpen = false;
+    wholePlanView();
+    showAlignMessage();
+    render();
+  }
+
+  function wholePlanView() {
+    planView = { x: plan.width / 2, y: plan.height / 2, scale: ui.canvas.clientWidth / plan.width };
+  }
+
+  function showAlignMessage() {
+    const count = aligning.points.length;
+    if (count === 2) {
+      const result = solveAlign(aligning.points);
+      const gps = Math.round(result.gpsMeters);
+      if (!result.planMeters) {
+        setMessage(`2点の間はGPSで約${gps}mです。図面に10m基準線がないため、合っているかは確かめられません。`);
+        return;
+      }
+      const gap = Math.abs(result.planMeters - result.gpsMeters);
+      const large = gap > Math.max(10, result.planMeters * 0.1);
+      setMessage(`2点の間は、図面で約${Math.round(result.planMeters)}m、GPSで約${gps}m（差 約${Math.round(gap)}m）。${large ? "差が大きいので、やり直しをおすすめします。" : "この位置で重ねられます。"}`);
+      return;
+    }
+    setMessage(count === 0
+      ? "図面を動かし、今立っている場所（KBMなど）を赤い照準に合わせて「記録」を押してください。"
+      : "1点目を記録しました。離れた2か所目へ移動して、同じように記録してください。遠いほど向きが正確です。");
+  }
+
+  function targetCenter() {
+    const top = ui.head.offsetHeight;
+    return { x: ui.canvas.clientWidth / 2, y: (top + ui.canvas.clientHeight - ui.foot.offsetHeight) / 2 };
+  }
+
+  function alignMain() {
+    if (aligning.points.length === 2) {
+      finishAlign();
+      return;
+    }
+    const x = planView.x / plan.width;
+    const y = planView.y / plan.height;
+    if (x < 0 || x > 1 || y < 0 || y > 1) {
+      window.alert("照準が図面の外にあります。");
+      return;
+    }
+    if (watchId === null) startWatch();
+    const recent = current && Date.now() - current.time < 5000 && current.accuracy <= maxAccuracy;
+    measure = { x, y, startedAt: Date.now(), samples: recent ? [current] : [], timer: setInterval(tickMeasure, 250) };
+    askPosition();
+    setMessage("GPSを測っています。そのまま動かずに待ってください。");
+    render();
+  }
+
+  function cancelMeasure() {
+    if (measure) clearInterval(measure.timer);
+    measure = null;
+  }
+
+  function askPosition() {
+    measure.askedAt = Date.now();
+    navigator.geolocation?.getCurrentPosition(onPosition, () => {}, { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 });
+  }
+
+  function tickMeasure() {
+    if (Date.now() - measure.startedAt < measureMs) {
+      // 止まっている間は位置の知らせが来ない端末があるので、こちらから取りにいく
+      if (Date.now() - measure.askedAt >= 2000) askPosition();
+      renderStats();
+      return;
+    }
+    const { x, y, samples } = measure;
+    cancelMeasure();
+    if (!samples.length) {
+      setMessage("精度のよいGPSを受信できず、記録できませんでした。空の開けた場所でもう一度押してください。");
+      render();
+      return;
+    }
+    // 誤差の小さい測定ほど重く見て平均する
+    const total = samples.reduce((sum, item) => sum + 1 / Math.max(1, item.accuracy) ** 2, 0);
+    const mean = (name) => samples.reduce((sum, item) => sum + item[name] / Math.max(1, item.accuracy) ** 2, 0) / total;
+    const point = { x, y, lat: mean("lat"), lon: mean("lon"), accuracy: samples.map((item) => item.accuracy).sort((a, b) => a - b)[Math.floor(samples.length / 2)] };
+    const first = aligning.points[0];
+    if (first) {
+      const pixels = Math.hypot((x - first.x) * plan.width, (y - first.y) * plan.height);
+      if (distance(first, point) < minAlignMeters || !pixels || (plan.metersPerPixel && pixels * plan.metersPerPixel < minAlignMeters)) {
+        setMessage(`1点目と近すぎます。${minAlignMeters}m以上離れた場所で、照準も合わせ直して記録してください。`);
+        render();
+        return;
+      }
+    }
+    aligning.points.push(point);
+    if (!first) writeAlign({ draft: point });
+    else wholePlanView();
+    showAlignMessage();
+    render();
+  }
+
+  function finishAlign() {
+    const saved = writeAlign({ points: aligning.points, draft: null });
+    align = solveAlign(aligning.points);
+    aligning = null;
+    follow = false;
+    showWholePlan();
+    setMessage(saved ? "平面図を重ねました。位置合わせはこの端末に残ります。" : "平面図を重ねました。端末の空きがなく、位置合わせは保存できませんでした。");
+    render();
+  }
+
+  function alignBack() {
+    if (measure) {
+      cancelMeasure();
+      showAlignMessage();
+    } else if (aligning.points.length) {
+      if (!window.confirm("記録した位置を消して、1点目からやり直しますか？")) return;
+      aligning.points = [];
+      writeAlign({ draft: null });
+      showAlignMessage();
+    } else {
+      aligning = null;
+      moveToCurrent();
+      setMessage(align ? "位置合わせは前のままです。" : "位置合わせをやめました。");
+    }
+    render();
+  }
+
+  function setPlanZoom(scale, anchor) {
+    const center = targetCenter();
+    const next = Math.max(0.02, Math.min(8, scale));
+    planView = {
+      x: planView.x + (anchor.x - center.x) * (1 / planView.scale - 1 / next),
+      y: planView.y + (anchor.y - center.y) * (1 / planView.scale - 1 / next),
+      scale: next
+    };
+    requestDraw();
+  }
+
+  function moveToCurrent() {
+    if (current) view = { ...view, lat: current.lat, lon: current.lon };
+  }
+
+  function zoomBy(delta, anchor = null) {
+    if (aligning) {
+      if (!measure) setPlanZoom(planView.scale * 2 ** delta, anchor || targetCenter());
+      return;
+    }
+    const rect = ui.canvas.getBoundingClientRect();
+    setZoom(view.zoom + delta, anchor || { x: rect.width / 2, y: rect.height / 2 });
+  }
+
+  function setZoom(nextZoom, anchor) {
+    const zoom = Math.max(4, Math.min(maxZoom, nextZoom));
+    const rect = ui.canvas.getBoundingClientRect();
+    const dx = anchor.x - rect.width / 2;
+    const dy = anchor.y - rect.height / 2;
+    const center = project(view.lat, view.lon, view.zoom);
+    const fixed = unproject(center.x + dx, center.y + dy, view.zoom);
+    const moved = project(fixed.lat, fixed.lon, zoom);
+    view = { ...unproject(moved.x - dx, moved.y - dy, zoom), zoom };
+    requestDraw();
+  }
+
+  function pointerDown(event) {
+    ui.canvas.setPointerCapture?.(event.pointerId);
+    pointers.set(event.pointerId, { x: event.offsetX, y: event.offsetY });
+    pinch = null;
+  }
+
+  function pointerMove(event) {
+    const before = pointers.get(event.pointerId);
+    if (!before) return;
+    const next = { x: event.offsetX, y: event.offsetY };
+    pointers.set(event.pointerId, next);
+    if (aligning) {
+      if (measure) return;
+      if (pointers.size >= 2) {
+        const [a, b] = [...pointers.values()];
+        const gap = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+        if (!pinch) pinch = { gap, scale: planView.scale };
+        setPlanZoom((pinch.scale * gap) / pinch.gap, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+        return;
+      }
+      planView.x -= (next.x - before.x) / planView.scale;
+      planView.y -= (next.y - before.y) / planView.scale;
+      requestDraw();
+      return;
+    }
+    if (pointers.size >= 2) {
+      const [a, b] = [...pointers.values()];
+      const gap = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+      if (!pinch) pinch = { gap, zoom: view.zoom };
+      setZoom(pinch.zoom + Math.log2(gap / pinch.gap), { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+      return;
+    }
+    if (follow && Math.hypot(next.x - before.x, next.y - before.y) > 1) follow = false;
+    const center = project(view.lat, view.lon, view.zoom);
+    view = { ...unproject(center.x - (next.x - before.x), center.y - (next.y - before.y), view.zoom), zoom: view.zoom };
+    requestDraw();
+  }
+
+  function pointerEnd(event) {
+    pointers.delete(event.pointerId);
+    pinch = null;
+    render();
+  }
+
+  function tileImage(layer, z, x, y) {
+    const key = `${layer}/${z}/${x}/${y}`;
+    let tile = tiles.get(key);
+    if (!tile) {
+      const image = new Image();
+      tile = { image, ready: false, failed: false };
+      image.onload = () => { tile.ready = true; requestDraw(); };
+      image.onerror = () => { tile.failed = true; };
+      image.src = `${tileBase}/${layers[layer].path}/${z}/${x}/${y}.${layers[layer].ext}`;
+      tiles.set(key, tile);
+      if (tiles.size > 400) tiles.delete(tiles.keys().next().value);
+    }
+    return tile;
+  }
+
+  function drawLayer(context, layer, width, height) {
+    const z = Math.max(2, Math.min(layers[layer].maxZoom, Math.round(view.zoom)));
+    const size = tileSize * 2 ** (view.zoom - z);
+    const center = project(view.lat, view.lon, view.zoom);
+    const left = center.x - width / 2;
+    const top = center.y - height / 2;
+    const count = 2 ** z;
+    for (let y = Math.floor(top / size); y * size < top + height; y += 1) {
+      for (let x = Math.floor(left / size); x * size < left + width; x += 1) {
+        if (y < 0 || y >= count) continue;
+        const tile = tileImage(layer, z, ((x % count) + count) % count, y);
+        // 継ぎ目が出ないよう、隣のタイルと同じ端の座標まで描く
+        const x0 = Math.round(x * size - left);
+        const y0 = Math.round(y * size - top);
+        if (tile.ready) context.drawImage(tile.image, x0, y0, Math.round((x + 1) * size - left) - x0, Math.round((y + 1) * size - top) - y0);
+      }
+    }
+  }
+
+  function requestDraw() {
+    if (!isOpen || drawFrame) return;
+    drawFrame = requestAnimationFrame(() => {
+      drawFrame = 0;
+      if (isOpen) draw();
+    });
+  }
+
+  function draw() {
+    const canvas = ui.canvas;
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
+    const ratio = Math.min(2, window.devicePixelRatio || 1);
+    if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
+      canvas.width = Math.round(width * ratio);
+      canvas.height = Math.round(height * ratio);
+    }
+    const context = canvas.getContext("2d");
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    context.fillStyle = aligning || style === "none" ? "#fff" : "#e4ebe6";
+    context.fillRect(0, 0, width, height);
+    if (aligning) {
+      drawAlign(context);
+      return;
+    }
+    for (const [layer, alpha, blend] of styles.find((item) => item.id === style).draw) {
+      context.globalAlpha = alpha;
+      context.globalCompositeOperation = blend;
+      drawLayer(context, layer, width, height);
+    }
+    context.globalAlpha = 1;
+    context.globalCompositeOperation = "source-over";
+
+    const center = project(view.lat, view.lon, view.zoom);
+    const screen = (point) => {
+      const position = project(point.lat, point.lon, view.zoom);
+      return { x: position.x - center.x + width / 2, y: position.y - center.y + height / 2 };
+    };
+    if (align && layersShown.plan) {
+      const zoomScale = 2 ** (view.zoom - worldZoom);
+      const a = align.re * zoomScale;
+      const b = align.im * zoomScale;
+      const at = screen(planToLatLon(0, 0));
+      context.save();
+      context.globalAlpha = planOpacity;
+      context.globalCompositeOperation = "multiply";
+      context.transform(a, b, -b, a, at.x, at.y);
+      context.drawImage(plan.image, 0, 0, plan.width, plan.height);
+      context.restore();
+    }
+    context.lineCap = "round";
+    context.lineJoin = "round";
+    if (layersShown.route) for (const [color, lineWidth] of [["#fff", 9], ["#d6249f", 5]]) {
+      context.strokeStyle = color;
+      context.lineWidth = lineWidth;
+      for (let i = 1; i < track.length; i += 1) {
+        const a = screen(track[i - 1]);
+        const b = screen(track[i]);
+        context.setLineDash(track[i].gap ? [2, 11] : []);
+        context.beginPath();
+        context.moveTo(a.x, a.y);
+        context.lineTo(b.x, b.y);
+        context.stroke();
+      }
+    }
+    context.setLineDash([]);
+    if (align && layersShown.rocks) plan.rocks.forEach((rock) => drawRock(context, screen(planToLatLon(rock.x, rock.y)), rock.no));
+    if (layersShown.route && track.length) drawMark(context, screen(track[0]), "出発", "#0d6b55");
+    if (layersShown.route && track.length > 1 && !recording) drawMark(context, screen(track[track.length - 1]), "最後", "#a94e17");
+    if (current && !sample && layersShown.me) {
+      const at = screen(current);
+      const metersPerPixel = (156543.03392 * Math.cos((current.lat * Math.PI) / 180)) / 2 ** view.zoom;
+      context.fillStyle = "rgba(32, 110, 220, 0.18)";
+      context.beginPath();
+      context.arc(at.x, at.y, Math.max(12, current.accuracy / metersPerPixel), 0, Math.PI * 2);
+      context.fill();
+      context.fillStyle = "#1f6edc";
+      context.strokeStyle = "#fff";
+      context.lineWidth = 3;
+      context.beginPath();
+      context.arc(at.x, at.y, 8, 0, Math.PI * 2);
+      context.fill();
+      context.stroke();
+    }
+  }
+
+  function drawAlign(context) {
+    const center = targetCenter();
+    const at = (point) => ({ x: center.x + (point.x * plan.width - planView.x) * planView.scale, y: center.y + (point.y * plan.height - planView.y) * planView.scale });
+    const origin = at({ x: 0, y: 0 });
+    context.drawImage(plan.image, origin.x, origin.y, plan.width * planView.scale, plan.height * planView.scale);
+    aligning.points.forEach((point, index) => drawMark(context, at(point), `${index + 1}点目`, "#1f6edc"));
+    if (aligning.points.length === 2) return;
+    const cross = measure ? at(measure) : center;
+    for (const [color, lineWidth] of [["#fff", 5], ["#d32f2f", 2]]) {
+      context.strokeStyle = color;
+      context.lineWidth = lineWidth;
+      context.beginPath();
+      context.moveTo(cross.x - 30, cross.y);
+      context.lineTo(cross.x + 30, cross.y);
+      context.moveTo(cross.x, cross.y - 30);
+      context.lineTo(cross.x, cross.y + 30);
+      context.stroke();
+      context.beginPath();
+      context.arc(cross.x, cross.y, 16, 0, Math.PI * 2);
+      context.stroke();
+    }
+  }
+
+  function drawRock(context, at, no) {
+    context.fillStyle = "#fff";
+    context.strokeStyle = "#0d6b55";
+    context.lineWidth = 2;
+    context.beginPath();
+    context.arc(at.x, at.y, 10, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
+    context.fillStyle = "#0d6b55";
+    context.font = "800 11px system-ui, sans-serif";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText(String(no), at.x, at.y + 0.5);
+  }
+
+  function drawMark(context, at, label, color) {
+    context.fillStyle = color;
+    context.strokeStyle = "#fff";
+    context.lineWidth = 3;
+    context.beginPath();
+    context.arc(at.x, at.y, 8, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
+    context.font = "800 14px system-ui, sans-serif";
+    context.textAlign = "left";
+    context.textBaseline = "middle";
+    context.lineWidth = 4;
+    context.strokeText(label, at.x + 13, at.y);
+    context.fillText(label, at.x + 13, at.y);
+  }
+
+  function renderStats() {
+    if (measure) {
+      const seconds = Math.min(measureMs, Date.now() - measure.startedAt) / 1000;
+      ui.bar.firstElementChild.style.width = `${(seconds / (measureMs / 1000)) * 100}%`;
+      ui.alignMain.textContent = `測定中　${Math.floor(seconds)} / ${measureMs / 1000}秒`;
+    }
+    ui.distance.parentElement.hidden = ui.time.parentElement.hidden = Boolean(aligning);
+    const length = trackLength();
+    const ms = sample ? track[track.length - 1].time - track[0].time : elapsedMs();
+    const minutes = Math.floor(ms / 60000);
+    ui.distance.textContent = length >= 1000 ? `${(length / 1000).toFixed(2)}km` : `${Math.round(length)}m`;
+    ui.time.textContent = `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
+    ui.accuracy.textContent = sample ? "－" : current ? `約${Math.round(current.accuracy)}m` : "受信中";
+  }
+
+  function render() {
+    if (!isOpen) return;
+    ui.styles.innerHTML = styles.map(({ id, label }) => `<button type="button" data-style="${id}" class="${id === style ? "selected" : ""}">${label}</button>`).join("");
+    ui.record.textContent = recording ? "記録を止める" : track.length > 1 && !sample ? "続きを記録" : "記録を始める";
+    ui.record.classList.toggle("recording", recording);
+    ui.sample.hidden = recording;
+    ui.locate.classList.toggle("selected", follow && !sample);
+    const count = aligning?.points.length || 0;
+    ui.title.textContent = aligning ? (count === 2 ? "位置合わせ　確認" : `位置合わせ　${count + 1}点目 / 2点`) : align ? "平面図 + 地図（試作）" : "GPSルート（試作）";
+    ui.subtitle.textContent = aligning
+      ? (activeSite?.mapPages?.length > 1 ? `${currentMapSheet()}ページの図面` : "図面の場所に、実際に立って記録します")
+      : navigator.onLine ? "ルートは残りません" : `圏外：地図は出ません${align ? "（平面図とGPSは使えます）" : ""}`;
+    ui.styles.hidden = Boolean(aligning);
+    ui.credit.hidden = Boolean(aligning) || style === "none";
+    ui.locate.hidden = Boolean(aligning);
+    ui.toPlan.hidden = Boolean(aligning) || !align;
+    ui.layersButton.hidden = Boolean(aligning) || !align;
+    ui.layersButton.classList.toggle("selected", layersOpen);
+    ui.layers.hidden = Boolean(aligning) || !align || !layersOpen;
+    ui.layers.querySelectorAll("[data-layer]").forEach((input) => { input.checked = layersShown[input.dataset.layer]; });
+    ui.opacity.value = Math.round(planOpacity * 100);
+    ui.bar.hidden = !measure;
+    ui.stats.hidden = count === 2;
+    ui.mainActions.hidden = Boolean(aligning);
+    ui.alignActions.hidden = !aligning;
+    ui.alignStart.hidden = recording || !plan;
+    ui.alignStart.textContent = align && !sample ? "位置合わせをやり直す" : "平面図を重ねる";
+    ui.alignBack.textContent = measure ? "測定をやめる" : count ? "1点目からやり直す" : "やめる";
+    ui.alignMain.textContent = count === 2 ? "この位置で重ねる" : "この場所で記録";
+    ui.alignMain.disabled = Boolean(measure);
+    renderStats();
+    requestDraw();
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (isOpen && recording && !document.hidden) keepScreenOn();
+  });
+  document.querySelector("#open-gps-trial")?.addEventListener("click", open);
+})();
