@@ -3270,6 +3270,42 @@ body.keypad-hidden .bottom-keypad {
   margin-bottom: 8px;
 }
 
+.gps-trial-pin > div:first-child {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin-bottom: 10px;
+}
+
+.gps-trial-pin > div:first-child button {
+  width: 56px;
+  min-height: 50px;
+  font-size: 22px;
+}
+
+.gps-trial-pin label {
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.gps-trial-pin input {
+  width: 96px;
+  min-height: 50px;
+  margin-left: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 24px;
+  text-align: center;
+}
+
+.gps-trial .gps-trial-actions [data-gps="pinDrop"] {
+  border-color: #c2410c;
+  background: #c2410c;
+  color: #fff;
+}
+
 .gps-trial .gps-trial-choices button {
   min-height: 46px;
 }

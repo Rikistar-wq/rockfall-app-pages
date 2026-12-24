@@ -1,14 +1,14 @@
-const cacheName = "rockfall-log-v62-field-first-69";
+const cacheName = "rockfall-log-v62-field-first-70";
 const assets = [
   "./",
   "./index.html",
   "./recovery.html",
-  "./styles.css?v=62-field-first-53",
+  "./styles.css?v=62-field-first-54",
   "./app.js?v=62-field-first-61",
   "./patch-v41.js?v=62-field-first-37",
   "./tutorial.js?v=62-field-first-11",
-  "./app-camera.js?v=62-field-first-3",
-  "./gps-trial.js?v=62-field-first-4",
+  "./app-camera.js?v=62-field-first-4",
+  "./gps-trial.js?v=62-field-first-5",
   "./manifest.webmanifest",
   "./icon.svg",
   "./pdf.min.js",

@@ -2,7 +2,7 @@
 // 本番の記録・図面・保存処理には触れない(図面と落石位置は読むだけ)。
 // ルートは専用の IndexedDB に現場ごとに自動保存する。Androidアプリでは RouteRecorder プラグインが
 // 画面を消しても記録を続け、1点ごとに端末のファイルへ書く。Web版は画面をつけている間だけ記録できる。
-// 平面図の位置合わせだけは、現地でやり直さずに済むよう専用のキーで端末に残す(バックアップ・出力には入らない)。
+// 平面図の位置合わせと、歩いた場所に落とした落石番号は、専用のキーで端末に残す(バックアップ・出力には入らない)。
 ;(() => {
   const tileSize = 256;
   const tileBase = "https://cyberjapandata.gsi.go.jp/xyz";
@@ -18,6 +18,7 @@
     { id: "none", label: "なし", draw: [] }
   ];
   const alignKey = "rockfall-plan-align-trial-v1";
+  const pinKey = "rockfall-gps-pins-trial-v1";
   const measureMs = 30000;
   const quickMeasureMs = 10000;
   // 方位記号から決めた向きの確からしさ(約3度)。測った場所が離れるほど、測った場所の側を重く見る
@@ -57,13 +58,19 @@
   // 平面図。align は図面の画素から地図の座標への変換、planView は位置合わせ中の図面の見え方
   let plan = null;
   let align = null;
-  let layersShown = { plan: true, route: true, me: true, rocks: true };
+  let layersShown = { plan: true, route: true, me: true, rocks: true, pins: true };
   let planOpacity = 0.9;
   let layersOpen = false;
   let aligning = null;
   let planView = { x: 0, y: 0, scale: 1 };
   let measure = null;
   let noticeUntil = 0;
+  // 歩いた場所に落とした落石番号 [{ no, lat, lon, accuracy, time }]。図面の落石位置(本番の記録)とは別に持つ
+  let pins = [];
+  let pinOpen = false;
+  let pinBusy = false;
+  let lastPinNo = 0;
+  let press = null;
 
   const project = (lat, lon, zoom) => {
     const size = tileSize * 2 ** zoom;
@@ -213,6 +220,26 @@
     }
   }
 
+  function readPinStore() {
+    try {
+      return JSON.parse(localStorage.getItem(pinKey)) || {};
+    } catch {
+      return {};
+    }
+  }
+
+  // 保存できなければ画面の印も変えない
+  function savePins(next) {
+    try {
+      localStorage.setItem(pinKey, JSON.stringify({ ...readPinStore(), [activeSiteId]: next }));
+    } catch {
+      window.alert("端末の空きがなく、番号を保存できませんでした。");
+      return false;
+    }
+    pins = next;
+    return true;
+  }
+
   // 図面の10m基準線から、図面1画素が何mかを求める。基準線がなければ 0
   function planMetersPerPixel(map, width, height) {
     const line = map.reference?.start ? [map.reference.start, map.reference.end] : map.reference?.center ? [map.reference.center, map.reference.up] : null;
@@ -328,14 +355,19 @@
         <label class="gps-trial-opacity">図面の濃さ<input data-gps="opacity" type="range" min="20" max="100" step="5"></label>
         <label><input type="checkbox" data-layer="route">歩いたルート</label>
         <label><input type="checkbox" data-layer="me">現在地</label>
-        <label><input type="checkbox" data-layer="rocks">落石の番号</label>
+        <label><input type="checkbox" data-layer="rocks">図面の落石番号</label>
+        <label><input type="checkbox" data-layer="pins">落とした番号</label>
       </div>
       <div class="gps-trial-foot" data-gps="foot">
         <a data-gps="credit" href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイルにルートを追記</a>
         <p data-gps="message" role="status"></p>
         <div class="gps-trial-bar" data-gps="bar"><i></i></div>
         <dl data-gps="stats"><div><dt>距離</dt><dd data-gps="distance"></dd></div><div><dt>時間</dt><dd data-gps="time"></dd></div><div><dt>GPSの誤差</dt><dd data-gps="accuracy"></dd></div></dl>
-        <div class="gps-trial-actions" data-gps="mainActions"><button data-gps="record" type="button"></button><button data-gps="here" type="button">今ここ</button><button data-gps="alignStart" type="button"></button><button data-gps="sample" type="button">見本を見る</button></div>
+        <div class="gps-trial-actions" data-gps="mainActions"><button data-gps="record" type="button"></button><button data-gps="here" type="button">今ここ</button><button data-gps="pinStart" type="button">番号を落とす</button><button data-gps="alignStart" type="button"></button><button data-gps="sample" type="button">見本を見る</button></div>
+        <div class="gps-trial-pin" data-gps="pinPanel">
+          <div><button data-gps="pinMinus" type="button" aria-label="番号を1つ戻す">－</button><label>No.<input data-gps="pinNo" type="number" inputmode="numeric" min="1" max="9999"></label><button data-gps="pinPlus" type="button" aria-label="番号を1つ進める">＋</button></div>
+          <div class="gps-trial-actions"><button data-gps="pinCancel" type="button">閉じる</button><button data-gps="pinRemove" type="button">この番号を消す</button><button data-gps="pinDrop" type="button"></button></div>
+        </div>
         <div class="gps-trial-actions gps-trial-choices" data-gps="northChoices"><button data-gps="northUp" type="button">図面の上が北</button><button data-gps="northUnknown" type="button">北が分からない</button></div>
         <div class="gps-trial-actions" data-gps="alignActions"><button data-gps="alignBack" type="button"></button><button data-gps="alignMain" type="button"></button></div>
       </div>`;
@@ -363,6 +395,13 @@
     });
     ui.alignStart.addEventListener("click", startAlign);
     ui.here.addEventListener("click", startHere);
+    ui.pinStart.addEventListener("click", () => openPin());
+    ui.pinCancel.addEventListener("click", closePin);
+    ui.pinMinus.addEventListener("click", () => setPinNo(pinNo() - 1));
+    ui.pinPlus.addEventListener("click", () => setPinNo(pinNo() + 1));
+    ui.pinNo.addEventListener("input", render);
+    ui.pinDrop.addEventListener("click", dropPin);
+    ui.pinRemove.addEventListener("click", removePin);
     ui.northUp.addEventListener("click", () => setNorth({ dx: 0, dy: -1 }));
     ui.northUnknown.addEventListener("click", () => beginAlign("two"));
     ui.alignBack.addEventListener("click", alignBack);
@@ -421,6 +460,9 @@
     routesOpen = false;
     aligning = null;
     noticeUntil = 0;
+    pins = readPinStore()[activeSiteId] || [];
+    pinOpen = false;
+    lastPinNo = 0;
     if (!recording && !starting) {
       sample = false;
       resetRoute();
@@ -490,7 +532,7 @@
       return;
     }
     // 一時的な途切れや、止まっていて知らせが来ないだけのときは出さない
-    if (aligning || (current && Date.now() - current.time < 30000)) return;
+    if (aligning || pinOpen || (current && Date.now() - current.time < 30000)) return;
     setMessage("GPSを受信できません。空の開けた場所で少し待ってください。");
   }
 
@@ -512,7 +554,7 @@
       if (first) view.zoom = align ? 18 : 16;
       moveToCurrent();
     }
-    if (point.accuracy <= maxAccuracy && Date.now() < noticeUntil) {
+    if (pinOpen || (point.accuracy <= maxAccuracy && Date.now() < noticeUntil)) {
       render();
       return;
     }
@@ -786,6 +828,94 @@
     view = { ...planToLatLon(plan.width / 2, plan.height / 2), zoom: Math.max(4, Math.min(maxZoom, zoom)) };
   }
 
+  // ---- 落石番号を落とす ----
+  const pinNo = () => Math.floor(Number(ui.pinNo.value)) || 0;
+  const pinOf = (no) => pins.find((pin) => pin.no === no);
+
+  function setPinNo(no) {
+    ui.pinNo.value = Math.max(1, Math.min(9999, no));
+    showPinMessage();
+    render();
+  }
+
+  function showPinMessage() {
+    setMessage(pinOf(pinNo()) ? `No.${pinNo()}は落としてあります。落とし直すと、今いる場所に移ります。` : "落石のそばに立って押すと、今いる場所に番号を落とします。");
+  }
+
+  // 番号の初めの値は、記帳で開いている落石。続けて落とすときは次の番号
+  function openPin(no = 0) {
+    if (sample) clearSample();
+    if (watchId === null) startWatch();
+    let next = no || (lastPinNo ? lastPinNo + 1 : currentRecord()?.no || 1);
+    if (!no) while (pinOf(next)) next += 1;
+    pinOpen = true;
+    layersOpen = false;
+    setPinNo(next);
+  }
+
+  function closePin() {
+    pinOpen = false;
+    setMessage(recording ? recordingMessage() : "「記録を始める」を押すと、歩いたルートを線で出します。");
+    render();
+  }
+
+  // 止まっていると位置の知らせが来ない端末があるので、古ければ取り直す
+  function freshPosition() {
+    if (current && Date.now() - current.time < 5000) return Promise.resolve(current);
+    return new Promise((resolve) => {
+      if (!navigator.geolocation) resolve(null);
+      else navigator.geolocation.getCurrentPosition((position) => {
+        onPosition(position);
+        resolve({ lat: position.coords.latitude, lon: position.coords.longitude, accuracy: position.coords.accuracy });
+      }, () => resolve(null), { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
+    });
+  }
+
+  async function dropPin() {
+    const no = pinNo();
+    if (pinBusy || no < 1 || no > 9999) return;
+    const siteId = activeSiteId;
+    pinBusy = true;
+    setMessage("今の場所を調べています…");
+    render();
+    const spot = await freshPosition();
+    pinBusy = false;
+    if (!isOpen || siteId !== activeSiteId) return;
+    if (!spot || spot.accuracy > maxAccuracy) {
+      setMessage(spot ? `GPSの誤差が大きい（約${Math.round(spot.accuracy)}m）ため、落とせませんでした。空の開けた場所で少し待ってください。` : "GPSを受信できず、落とせませんでした。空の開けた場所で少し待ってください。");
+      render();
+      return;
+    }
+    if (savePins([...pins.filter((pin) => pin.no !== no), { no, lat: spot.lat, lon: spot.lon, accuracy: spot.accuracy, time: Date.now() }])) {
+      lastPinNo = no;
+      pinOpen = false;
+      notice(`No.${no}を今の場所に落としました（GPSの誤差 約${Math.round(spot.accuracy)}m）。`);
+    }
+    render();
+  }
+
+  function removePin() {
+    const no = pinNo();
+    if (!pinOf(no) || !window.confirm(`落としたNo.${no}の印を消しますか？ 記帳と図面の落石は消えません。`)) return;
+    if (savePins(pins.filter((pin) => pin.no !== no))) {
+      pinOpen = false;
+      notice(`No.${no}の印を消しました。`);
+    }
+    render();
+  }
+
+  // 地図の上の印を押したら、その番号の置き直し・削除を出す
+  function tapPin(at) {
+    if (aligning || sample || !layersShown.pins) return;
+    const center = project(view.lat, view.lon, view.zoom);
+    const gap = (pin) => {
+      const spot = project(pin.lat, pin.lon, view.zoom);
+      return Math.hypot(spot.x - center.x + ui.canvas.clientWidth / 2 - at.x, spot.y - center.y + ui.canvas.clientHeight / 2 - at.y);
+    };
+    const [near] = pins.map((pin) => ({ no: pin.no, gap: gap(pin) })).sort((a, b) => a.gap - b.gap);
+    if (near?.gap <= 24) openPin(near.no);
+  }
+
   // ---- 位置合わせ ----
   // aligning.mode: south/north=方位記号の2か所、start=開始位置、here=歩いた先で直す、two=北を使わず2か所
   function startAlign() {
@@ -807,6 +937,7 @@
 
   function beginAlign(mode, north = null) {
     const draft = mode === "two" && readAlignStore()[plan.key]?.draft;
+    pinOpen = false;
     aligning = { mode, north, points: draft ? [draft] : [] };
     wholePlanView();
     showAlignMessage();
@@ -817,7 +948,8 @@
     if (!align || sample) return;
     if (watchId === null) startWatch();
     layersOpen = false;
-    aligning = { mode: "here", points: readAlignStore()[plan.key]?.points || [] };
+    pinOpen = false;
+    aligning = { mode: "here", points: readAlignStore()[plan.key]?.points || [], north: readAlignStore()[plan.key]?.north };
     wholePlanView();
     const at = current && latLonToPlan(current);
     // 今いるはずの場所を、幅80mほどの大きさで開く
@@ -897,7 +1029,7 @@
         setMessage("根もとと近すぎます。＋で拡大して、矢印の先（北側）を照準に合わせてください。");
         return;
       }
-      setNorth({ dx: dx / length, dy: dy / length });
+      setNorth({ dx: dx / length, dy: dy / length, south: aligning.south, tip: { x, y } });
       return;
     }
     if (watchId === null) startWatch();
@@ -1068,6 +1200,7 @@
   function pointerDown(event) {
     ui.canvas.setPointerCapture?.(event.pointerId);
     pointers.set(event.pointerId, { x: event.offsetX, y: event.offsetY });
+    press = pointers.size === 1 ? { x: event.offsetX, y: event.offsetY } : null;
     pinch = null;
   }
 
@@ -1076,6 +1209,7 @@
     if (!before) return;
     const next = { x: event.offsetX, y: event.offsetY };
     pointers.set(event.pointerId, next);
+    if (press && Math.hypot(next.x - press.x, next.y - press.y) > 8) press = null;
     if (aligning) {
       if (measure) return;
       if (pointers.size >= 2) {
@@ -1106,6 +1240,8 @@
   function pointerEnd(event) {
     pointers.delete(event.pointerId);
     pinch = null;
+    if (press && event.type === "pointerup") tapPin(press);
+    press = null;
     render();
   }
 
@@ -1195,6 +1331,8 @@
     }
     context.lineCap = "round";
     context.lineJoin = "round";
+    const north = align && layersShown.plan && !sample ? readAlignStore()[plan.key]?.north : null;
+    drawNorth(context, north, (point) => screen(planToLatLon(point.x * plan.width, point.y * plan.height)));
     if (layersShown.route) for (const [color, lineWidth] of [["#fff", 9], ["#d6249f", 5]]) {
       context.strokeStyle = color;
       context.lineWidth = lineWidth;
@@ -1227,6 +1365,8 @@
       context.fill();
       context.stroke();
     }
+    // 落とした直後に現在地の印で番号が隠れないよう、最後に描く
+    if (layersShown.pins && !sample) pins.forEach((pin) => drawRock(context, screen(pin), pin.no, "#fff", "#c2410c"));
   }
 
   function drawAlign(context) {
@@ -1240,7 +1380,11 @@
         drawMark(context, at({ x: spot.x / plan.width, y: spot.y / plan.height }), "GPS", "#1f6edc");
       }
     } else aligning.points.forEach((point, index) => drawMark(context, at(point), `${index + 1}点目`, "#1f6edc"));
-    if (aligning.south) drawMark(context, at(aligning.south), "南側", "#1f6edc");
+    if (aligning.north) {
+      drawNorth(context, aligning.north, at);
+      drawCompass(context, aligning.north);
+    }
+    else if (aligning.south) drawMark(context, at(aligning.south), "南側", "#1f6edc");
     if (aligning.mode === "two" && aligning.points.length === 2) return;
     const cross = measure ? at(measure) : center;
     for (const [color, lineWidth] of [["#fff", 5], ["#d32f2f", 2]]) {
@@ -1258,15 +1402,57 @@
     }
   }
 
-  function drawRock(context, at, no) {
-    context.fillStyle = "#fff";
-    context.strokeStyle = "#0d6b55";
+  // 方位記号で決めた南側・北側の場所。「図面の上が北」で決めたときは場所がないので出さない
+  function drawNorth(context, north, at) {
+    if (!north?.tip) return;
+    const south = at(north.south);
+    const tip = at(north.tip);
+    for (const [color, lineWidth] of [["#fff", 6], ["#1f6edc", 3]]) {
+      context.strokeStyle = color;
+      context.lineWidth = lineWidth;
+      context.beginPath();
+      context.moveTo(south.x, south.y);
+      context.lineTo(tip.x, tip.y);
+      context.stroke();
+    }
+    drawMark(context, south, "南側", "#1f6edc");
+    drawMark(context, tip, "北側", "#d32f2f");
+  }
+
+  // 拡大して南北の印が画面の外に出ても向きが分かるよう、左上に北の向きを出す
+  function drawCompass(context, north) {
+    const at = { x: 44, y: ui.head.offsetHeight + 48 };
+    const angle = Math.atan2(north.dy, north.dx);
+    context.fillStyle = "rgba(255, 255, 255, 0.92)";
+    context.strokeStyle = "#1f6edc";
     context.lineWidth = 2;
     context.beginPath();
-    context.arc(at.x, at.y, 10, 0, Math.PI * 2);
+    context.arc(at.x, at.y, 34, 0, Math.PI * 2);
     context.fill();
     context.stroke();
-    context.fillStyle = "#0d6b55";
+    const along = (length, side = 0) => [at.x + length * Math.cos(angle) - side * Math.sin(angle), at.y + length * Math.sin(angle) + side * Math.cos(angle)];
+    context.fillStyle = "#d32f2f";
+    context.beginPath();
+    context.moveTo(...along(8));
+    context.lineTo(...along(-24, 8));
+    context.lineTo(...along(-17));
+    context.lineTo(...along(-24, -8));
+    context.fill();
+    context.font = "800 15px system-ui, sans-serif";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText("北", ...along(20));
+  }
+
+  function drawRock(context, at, no, color = "#0d6b55", back = "#fff") {
+    context.fillStyle = back;
+    context.strokeStyle = color;
+    context.lineWidth = 2;
+    context.beginPath();
+    context.arc(at.x, at.y, back === "#fff" ? 10 : 13, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
+    context.fillStyle = color;
     context.font = "800 11px system-ui, sans-serif";
     context.textAlign = "center";
     context.textBaseline = "middle";
@@ -1343,7 +1529,11 @@
     ui.stats.hidden = count === 2 || ["south", "north"].includes(mode);
     ui.northChoices.hidden = mode !== "south";
     ui.here.hidden = !align || sample;
-    ui.mainActions.hidden = Boolean(aligning);
+    ui.mainActions.hidden = Boolean(aligning) || pinOpen;
+    ui.pinPanel.hidden = Boolean(aligning) || !pinOpen;
+    ui.pinDrop.textContent = pinBusy ? "調べています" : pinOf(pinNo()) ? "ここに移す" : "ここに落とす";
+    ui.pinDrop.disabled = pinBusy || pinNo() < 1 || pinNo() > 9999;
+    ui.pinRemove.hidden = !pinOf(pinNo());
     ui.alignActions.hidden = !aligning;
     ui.alignStart.hidden = recording || starting || !plan;
     ui.alignStart.textContent = align && !sample ? "位置合わせをやり直す" : "平面図を重ねる";

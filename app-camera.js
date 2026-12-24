@@ -237,7 +237,7 @@
     canvas.getContext("2d").drawImage(video, (video.videoWidth - width) / 2, (video.videoHeight - height) / 2, width, height, 0, 0, canvas.width, canvas.height);
     canvas.naturalWidth = canvas.width;
     canvas.naturalHeight = canvas.height;
-    return createStandardPhoto(canvas);
+    return { ...createStandardPhoto(canvas), source: `${video.videoWidth}x${video.videoHeight}` };
   }
 
   function shoot() {
@@ -317,7 +317,7 @@
         showNotice("保存できませんでした");
         return;
       }
-      taken.set(saved.relativePath, photo.dataUrl);
+      taken.set(saved.relativePath, photo);
       showNotice(`✓ ${photoLabel(saved)}を保存しました`);
       if (!shotSituation && shotKind !== "multi" && kind === shotKind) kind = startingKind(nextKind());
       render();
@@ -371,7 +371,7 @@
     return [...rockPhotos()].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
   }
 
-  const photoSource = (photo) => taken.get(photo.relativePath) || photo.previewUrl || photo.dataUrl || photo.fileUri || "";
+  const photoSource = (photo) => taken.get(photo.relativePath)?.dataUrl || photo.previewUrl || photo.dataUrl || photo.fileUri || "";
 
   function showList() {
     reviewPhotos = listPhotos();
@@ -391,7 +391,7 @@
     ui.reviewHint.textContent = "写真を押すと、保存した大きさ(実寸)と全体表示を切り替えます";
     ui.reviewImage.classList.remove("actual");
     ui.reviewImage.src = photoSource(photo);
-    ui.reviewText.textContent = `${photoLabel(photo)}${photo.width ? `　${photo.width}x${photo.height}` : ""}${photo.sizeBytes ? ` / ${formatBytes(photo.sizeBytes)}` : ""}`;
+    ui.reviewText.textContent = `${photoLabel(photo)}${photo.width ? `　${photo.width}x${photo.height}` : ""}${photo.sizeBytes ? ` / ${formatBytes(photo.sizeBytes)}` : ""}${taken.has(photo.relativePath) ? `（カメラ ${taken.get(photo.relativePath).source}）` : ""}`;
   }
 
   function titleText() {
