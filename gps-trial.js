@@ -1,5 +1,5 @@
 // GPSで歩いたルートを地図と平面図に重ねる画面の試作。ホームの「GPSルート確認」からだけ開く。
-// 本番の記録・図面・保存処理には触れない(図面と落石位置は読むだけ)。
+// 図面と写真には触れない。落とした番号だけは、平面図を重ねてあれば図面の落石位置(record.mapPoint)にも入れる。
 // ルートは専用の IndexedDB に現場ごとに自動保存する。Androidアプリでは RouteRecorder プラグインが
 // 画面を消しても記録を続け、1点ごとに端末のファイルへ書く。Web版は画面をつけている間だけ記録できる。
 // 平面図の位置合わせと、歩いた場所に落とした落石番号は、専用のキーで端末に残す(バックアップ・出力には入らない)。
@@ -65,7 +65,7 @@
   let planView = { x: 0, y: 0, scale: 1 };
   let measure = null;
   let noticeUntil = 0;
-  // 歩いた場所に落とした落石番号 [{ no, lat, lon, accuracy, time }]。図面の落石位置(本番の記録)とは別に持つ
+  // 歩いた場所に落とした落石番号 [{ no, lat, lon, accuracy, time, placed }]。placed は図面に入れた位置
   let pins = [];
   let pinOpen = false;
   let pinBusy = false;
@@ -261,9 +261,14 @@
       // 図面を差し替えたら前の位置合わせを使わない
       key: [activeSiteId, currentMapSheet(), map.sourceName, width, height, map.dataUrl.length].join("|"),
       metersPerPixel: planMetersPerPixel(map, width, height),
-      rocks: records.filter((record) => mapPointMatchesCurrentPage(record.mapPoint)).map((record) => ({ no: record.no, x: record.mapPoint.x * width, y: record.mapPoint.y * height }))
+      rocks: []
     };
+    readRocks();
     align = storedAlign();
+  }
+
+  function readRocks() {
+    plan.rocks = records.filter((record) => mapPointMatchesCurrentPage(record.mapPoint)).map((record) => ({ no: record.no, x: record.mapPoint.x * plan.width, y: record.mapPoint.y * plan.height }));
   }
 
   function storedAlign() {
@@ -483,6 +488,7 @@
     }
     if (!isOpen) return;
     if (align && !current) showWholePlan();
+    noticePlaced(placePins(pins));
     render();
   }
 
@@ -839,7 +845,67 @@
   }
 
   function showPinMessage() {
-    setMessage(pinOf(pinNo()) ? `No.${pinNo()}は落としてあります。落とし直すと、今いる場所に移ります。` : "落石のそばに立って押すと、今いる場所に番号を落とします。");
+    const main = pinOf(pinNo()) ? `No.${pinNo()}は落としてあります。落とし直すと、今いる場所に移ります。` : "落石のそばに立って押すと、今いる場所に番号を落とします。";
+    const known = records.some((record) => record.no === pinNo());
+    const link = !align ? (plan ? "平面図を重ねると、図面にも入ります。" : "") : known ? "図面（プロット画面）にも入ります。" : "図面に入れ、記帳にもこの番号を追加します。";
+    setMessage(main + link);
+  }
+
+  const samePlace = (point, placed) => Boolean(point && placed) && point.x === placed.x && point.y === placed.y && Number(point.page || 1) === placed.page;
+
+  // 落とした番号を、図面の落石位置に入れる。
+  // 図面で手で配置・修正・取り消しした落石は変えない。番号を落としたとき(dropped)だけ、確かめてから置きかえる。
+  // 位置合わせを直したときは、こちらで入れたままの位置だけを引き直す。
+  function placePins(targets, dropped = false) {
+    if (!align || !plan || sample) return { result: "none", count: 0 };
+    const changes = [];
+    for (const pin of targets) {
+      const at = latLonToPlan(pin);
+      const x = at.x / plan.width;
+      const y = at.y / plan.height;
+      if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) {
+        if (dropped) return { result: "outside", count: 0 };
+        continue;
+      }
+      const record = records.find((item) => item.no === pin.no);
+      const previous = record?.mapPoint || null;
+      const linked = samePlace(previous, pin.placed);
+      if (dropped) {
+        if (previous && !linked && !window.confirm(`No.${pin.no}は図面に配置済みです。今の場所（GPSの誤差 約${Math.round(pin.accuracy)}m）に置きかえますか？`)) return { result: "kept", count: 0 };
+      } else {
+        if (!record || (previous ? !linked || !mapPointMatchesCurrentPage(previous) : pin.placed)) continue;
+        if (previous && Math.hypot((previous.x - x) * plan.width, (previous.y - y) * plan.height) < 0.01) continue;
+      }
+      changes.push({ pin, record, previous, point: mapPointForCurrentPage({ x, y }, previous) });
+    }
+    if (!changes.length) return { result: "none", count: 0 };
+    const before = records.slice();
+    const active = records[activeRecordIndex];
+    for (const change of changes) {
+      if (!change.record) {
+        change.record = createRecord(change.pin.no);
+        const index = records.findIndex((item) => item.no > change.pin.no);
+        records.splice(index < 0 ? records.length : index, 0, change.record);
+      }
+      change.record.mapPoint = change.point;
+    }
+    activeRecordIndex = Math.max(0, records.indexOf(active));
+    if (!saveRecords()) {
+      for (const change of changes) change.record.mapPoint = change.previous;
+      records.splice(0, records.length, ...before);
+      activeRecordIndex = Math.max(0, records.indexOf(active));
+      showStorageFullWarning();
+      return { result: "failed", count: 0 };
+    }
+    const placed = new Map(changes.map(({ pin, point }) => [pin.no, { x: point.x, y: point.y, page: point.page }]));
+    savePins(pins.map((pin) => (placed.has(pin.no) ? { ...pin, placed: placed.get(pin.no) } : pin)));
+    readRocks();
+    window.render();
+    return { result: "placed", count: changes.length };
+  }
+
+  function noticePlaced({ count }, before = "") {
+    if (count) notice(`${before}落とした番号${count}件を図面に反映しました。`);
   }
 
   // 番号の初めの値は、記帳で開いている落石。続けて落とすときは次の番号
@@ -886,17 +952,35 @@
       render();
       return;
     }
-    if (savePins([...pins.filter((pin) => pin.no !== no), { no, lat: spot.lat, lon: spot.lon, accuracy: spot.accuracy, time: Date.now() }])) {
+    const pin = { no, lat: spot.lat, lon: spot.lon, accuracy: spot.accuracy, time: Date.now(), placed: pinOf(no)?.placed };
+    if (savePins([...pins.filter((item) => item.no !== no), pin])) {
       lastPinNo = no;
       pinOpen = false;
-      notice(`No.${no}を今の場所に落としました（GPSの誤差 約${Math.round(spot.accuracy)}m）。`);
+      const { result } = placePins([pin], true);
+      const link = { placed: "図面にも入れました。", outside: "図面の範囲の外なので、図面には入れていません。", kept: "図面の位置は前のままです。", failed: "図面には保存できませんでした。" }[result] || (plan ? "平面図を重ねると、図面にも入ります。" : "");
+      notice(`No.${no}を今の場所に落としました（GPSの誤差 約${Math.round(spot.accuracy)}m）。${link}`);
     }
     render();
   }
 
   function removePin() {
     const no = pinNo();
-    if (!pinOf(no) || !window.confirm(`落としたNo.${no}の印を消しますか？ 記帳と図面の落石は消えません。`)) return;
+    const pin = pinOf(no);
+    if (!pin) return;
+    const record = records.find((item) => item.no === no);
+    const linked = samePlace(record?.mapPoint, pin.placed);
+    if (!window.confirm(`落としたNo.${no}の印を消しますか？ ${linked ? "図面の位置も消えます。記帳と写真は消えません。" : "記帳と図面の落石は消えません。"}`)) return;
+    if (linked) {
+      const previous = record.mapPoint;
+      record.mapPoint = null;
+      if (!saveRecords()) {
+        record.mapPoint = previous;
+        showStorageFullWarning();
+        return;
+      }
+      if (plan) readRocks();
+      window.render();
+    }
     if (savePins(pins.filter((pin) => pin.no !== no))) {
       pinOpen = false;
       notice(`No.${no}の印を消しました。`);
@@ -1102,6 +1186,7 @@
     moveToCurrent();
     if (!recording) startRecording();
     notice(`ここから記録を始めました。測点など分かる場所に着いたら「今ここ」を押すと、向きとルートを直します。${saved ? "" : "（端末の空きがなく、位置合わせは保存できませんでした）"}`);
+    noticePlaced(placePins(pins), "ここから記録を始めました。");
     render();
   }
 
@@ -1124,7 +1209,8 @@
     aligning = null;
     follow = true;
     moveToCurrent();
-    notice(`ずれは約${Math.round(gap)}mでした。向きとルートを直しました。${align.northConflict ? "北の向きと合わないため、押した場所から向きを決めています。" : ""}`);
+    const { count } = placePins(pins);
+    notice(`ずれは約${Math.round(gap)}mでした。向きとルート${count ? `、落とした番号${count}件の図面の位置` : ""}を直しました。${align.northConflict ? "北の向きと合わないため、押した場所から向きを決めています。" : ""}`);
     render();
   }
 
@@ -1135,6 +1221,7 @@
     follow = false;
     showWholePlan();
     setMessage(saved ? "平面図を重ねました。位置合わせはこの端末に残ります。" : "平面図を重ねました。端末の空きがなく、位置合わせは保存できませんでした。");
+    noticePlaced(placePins(pins), "平面図を重ねました。");
     render();
   }
 
