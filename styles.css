@@ -3300,6 +3300,21 @@ body.keypad-hidden .bottom-keypad {
   text-align: center;
 }
 
+.gps-trial-place {
+  margin-bottom: 8px;
+}
+
+.gps-trial .gps-trial-actions [data-gps="plotPlace"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+  font-size: 18px;
+}
+
+.gps-trial .gps-trial-actions button:disabled {
+  opacity: 0.5;
+}
+
 .gps-trial .gps-trial-actions [data-gps="pinDrop"] {
   border-color: #c2410c;
   background: #c2410c;

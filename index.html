@@ -11,7 +11,7 @@
     <link rel="manifest" href="manifest.webmanifest">
     <link rel="icon" href="icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="icon.svg">
-    <link rel="stylesheet" href="styles.css?v=62-field-first-54">
+    <link rel="stylesheet" href="styles.css?v=62-field-first-55">
     <style>
       .map-crosshair {
         position: fixed !important;
@@ -59,6 +59,10 @@
               <button type="button" id="home-photo" onclick="window.rockfallNavigate?.('photo')"><strong>写真</strong><small>撮影する</small></button>
             </div>
           </section>
+          <button class="home-menu-card" id="open-gps-plot" type="button">
+            <span class="home-menu-icon">＋</span>
+            <span><strong>GPSプロット（試作）</strong><small id="gps-plot-status">落石を置くだけで、今いる場所が図面に出る</small></span>
+          </button>
           <button class="home-menu-card" id="open-gps-trial" type="button">
             <span class="home-menu-icon">◎</span>
             <span><strong>GPSルート確認</strong><small id="gps-entry-status">地図と平面図に歩いたルートを重ねる</small></span>
@@ -523,7 +527,7 @@
     <script src="patch-v41.js?v=62-field-first-37"></script>
     <script src="tutorial.js?v=62-field-first-11"></script>
     <script src="app-camera.js?v=62-field-first-4"></script>
-    <script src="gps-trial.js?v=62-field-first-6"></script>
+    <script src="gps-trial.js?v=62-field-first-7"></script>
     <script>
       (() => {
         // app.js の描画・タップ判定を同じ実装に固定する。以下は旧版読込失敗時だけのフォールバック。

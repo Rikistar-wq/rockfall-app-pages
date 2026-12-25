@@ -19,6 +19,7 @@
   ];
   const alignKey = "rockfall-plan-align-trial-v1";
   const pinKey = "rockfall-gps-pins-trial-v1";
+  const plotKey = "rockfall-gps-plot-trial-v1";
   const measureMs = 30000;
   const quickMeasureMs = 10000;
   // 方位記号から決めた向きの確からしさ(約3度)。測った場所が離れるほど、測った場所の側を重く見る
@@ -71,6 +72,13 @@
   let pinBusy = false;
   let lastPinNo = 0;
   let press = null;
+  // GPSプロット(試作)。今のプロット画面とは別の入口から開き、落石を置くだけで図面とGPSを自動で合わせる
+  let plotting = false;
+  let plotNo = 0;
+  let plotBusy = false;
+  let plotUndo = null;
+  let plotRecordOnPlace = false;
+  let plotFit = { count: 0, used: [], gap: 0 };
 
   const project = (lat, lon, zoom) => {
     const size = tileSize * 2 ** zoom;
@@ -272,8 +280,65 @@
   }
 
   function storedAlign() {
-    const saved = plan && readAlignStore()[plan.key];
-    return saved ? solveAlign(saved.points, saved.north) : null;
+    if (!plan) return null;
+    const saved = readAlignStore()[plan.key];
+    const manual = saved ? solveAlign(saved.points, saved.north) : null;
+    const automatic = solvePlot();
+    return plotting ? automatic || manual : manual || automatic;
+  }
+
+  function readPlotStore() {
+    try {
+      return JSON.parse(localStorage.getItem(plotKey)) || {};
+    } catch {
+      return {};
+    }
+  }
+
+  const plotSpots = () => readPlotStore()[plan.key] || [];
+
+  function savePlotSpots(spots) {
+    try {
+      localStorage.setItem(plotKey, JSON.stringify({ ...readPlotStore(), [plan.key]: spots }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // 落石を置いたときのGPSの位置と、その落石の図面上の位置(あとで手で直したら直した位置)の組から、自動で合わせる。
+  // 離れた所から置いた落石や大きく外れたGPSが混ざってもよいよう、2つずつ仮に合わせ、いちばん多くの落石と合うものを採る。
+  function solvePlot() {
+    const spots = plotSpots().map((spot) => {
+      const point = records.find((record) => record.no === spot.no)?.mapPoint;
+      return mapPointMatchesCurrentPage(point) ? { ...spot, x: point.x, y: point.y } : null;
+    }).filter(Boolean).slice(-30);
+    plotFit = { count: spots.length, used: [], gap: 0 };
+    const gapOf = (by, spot) => {
+      const at = latLonToPlan(spot, by);
+      return Math.hypot(at.x - spot.x * plan.width, at.y - spot.y * plan.height) * by.metersPerPixel;
+    };
+    let best = null;
+    for (let i = 0; i < spots.length; i += 1) {
+      for (let j = i + 1; j < spots.length; j += 1) {
+        const [a, b] = [spots[i], spots[j]];
+        const pixels = Math.hypot((a.x - b.x) * plan.width, (a.y - b.y) * plan.height);
+        const walked = distance(a, b);
+        const planned = plan.metersPerPixel ? pixels * plan.metersPerPixel : walked;
+        if (!pixels || planned < minAlignMeters) continue;
+        if (Math.abs(planned - walked) > Math.min(planned / 2, Math.max(10, a.accuracy + b.accuracy))) continue;
+        const candidate = solveAlign([a, b]);
+        if (!candidate) continue;
+        const used = spots.filter((spot) => gapOf(candidate, spot) <= Math.max(10, 2 * spot.accuracy));
+        const total = used.reduce((sum, spot) => sum + gapOf(candidate, spot), 0);
+        if (!best || used.length > best.used.length || (used.length === best.used.length && total < best.total)) best = { used, total };
+      }
+    }
+    // 4つ以上置いても2つしか合わないなら、たまたま合っただけの恐れがある
+    if (!best || best.used.length < 2 || (spots.length > 3 && best.used.length < 3)) return null;
+    const result = solveAlign(best.used);
+    if (result) plotFit = { count: spots.length, used: best.used, gap: best.used.reduce((sum, spot) => sum + gapOf(result, spot), 0) / best.used.length };
+    return result;
   }
 
   // 「図面上の位置」と「GPSの位置」の組から、向き・大きさ・場所を決める。
@@ -321,12 +386,12 @@
   }
 
   // GPSの位置が、図面のどの画素にあたるか
-  function latLonToPlan(point) {
+  function latLonToPlan(point, by = align) {
     const world = project(point.lat, point.lon, worldZoom);
-    const dx = world.x - align.wx;
-    const dy = world.y - align.wy;
-    const size = align.re ** 2 + align.im ** 2;
-    return { x: align.px + (dx * align.re + dy * align.im) / size, y: align.py + (dy * align.re - dx * align.im) / size };
+    const dx = world.x - by.wx;
+    const dy = world.y - by.wy;
+    const size = by.re ** 2 + by.im ** 2;
+    return { x: by.px + (dx * by.re + dy * by.im) / size, y: by.py + (dy * by.re - dx * by.im) / size };
   }
 
   function planToLatLon(px, py, by = align) {
@@ -373,6 +438,11 @@
           <div><button data-gps="pinMinus" type="button" aria-label="番号を1つ戻す">－</button><label>No.<input data-gps="pinNo" type="number" inputmode="numeric" min="1" max="9999"></label><button data-gps="pinPlus" type="button" aria-label="番号を1つ進める">＋</button></div>
           <div class="gps-trial-actions"><button data-gps="pinCancel" type="button">閉じる</button><button data-gps="pinRemove" type="button">この番号を消す</button><button data-gps="pinDrop" type="button"></button></div>
         </div>
+        <div class="gps-trial-pin" data-gps="plotPanel">
+          <div><button data-gps="plotMinus" type="button" aria-label="番号を1つ戻す">－</button><label>No.<input data-gps="plotNo" type="number" inputmode="numeric" min="1" max="9999"></label><button data-gps="plotPlus" type="button" aria-label="番号を1つ進める">＋</button></div>
+          <div class="gps-trial-actions gps-trial-place"><button data-gps="plotPlace" type="button"></button></div>
+          <div class="gps-trial-actions"><button data-gps="plotUndo" type="button">取り消す</button><button data-gps="plotRecord" type="button"></button></div>
+        </div>
         <div class="gps-trial-actions gps-trial-choices" data-gps="northChoices"><button data-gps="northUp" type="button">図面の上が北</button><button data-gps="northUnknown" type="button">北が分からない</button></div>
         <div class="gps-trial-actions" data-gps="alignActions"><button data-gps="alignBack" type="button"></button><button data-gps="alignMain" type="button"></button></div>
       </div>`;
@@ -407,6 +477,16 @@
     ui.pinNo.addEventListener("input", render);
     ui.pinDrop.addEventListener("click", dropPin);
     ui.pinRemove.addEventListener("click", removePin);
+    ui.plotMinus.addEventListener("click", () => setPlotNo(plotNo - 1));
+    ui.plotPlus.addEventListener("click", () => setPlotNo(plotNo + 1));
+    ui.plotNo.addEventListener("input", () => { plotNo = Math.floor(Number(ui.plotNo.value)) || 0; render(); });
+    ui.plotPlace.addEventListener("click", placeOnPlot);
+    ui.plotUndo.addEventListener("click", undoPlot);
+    ui.plotRecord.addEventListener("click", () => {
+      plotRecordOnPlace = false;
+      if (recording) stopRecording();
+      else startRecording();
+    });
     ui.northUp.addEventListener("click", () => setNorth({ dx: 0, dy: -1 }));
     ui.northUnknown.addEventListener("click", () => beginAlign("two"));
     ui.alignBack.addEventListener("click", alignBack);
@@ -434,7 +514,8 @@
       follow = true;
       if (sample) clearSample();
       if (watchId === null) startWatch();
-      moveToCurrent();
+      if (plotting) centerPlot(true);
+      else moveToCurrent();
       render();
     });
     ui.styles.addEventListener("click", (event) => {
@@ -455,10 +536,17 @@
     window.addEventListener("online", () => { for (const [key, tile] of tiles) if (tile.failed) tiles.delete(key); render(); });
   }
 
-  async function open() {
+  async function open(plot = false) {
     if (isOpen) return;
+    if (plot && !activeSite?.map?.dataUrl) {
+      window.alert("この現場には平面図がありません。先に図面を読み込んでください。");
+      return;
+    }
     if (!root) build();
     isOpen = true;
+    plotting = plot;
+    plotUndo = null;
+    plotRecordOnPlace = true;
     current = null;
     follow = true;
     layersOpen = false;
@@ -487,6 +575,10 @@
       plan = null;
     }
     if (!isOpen) return;
+    if (plotting) {
+      startPlot();
+      return;
+    }
     if (align && !current) showWholePlan();
     noticePlaced(placePins(pins));
     render();
@@ -496,6 +588,7 @@
   function close() {
     cancelMeasure();
     aligning = null;
+    plotting = false;
     isOpen = false;
     if (watchId !== null && (!recording || native)) {
       navigator.geolocation.clearWatch(watchId);
@@ -556,6 +649,12 @@
       renderStats();
       return;
     }
+    if (plotting) {
+      if (follow) centerPlot(first);
+      if (Date.now() >= noticeUntil) setMessage(plotMessage());
+      render();
+      return;
+    }
     if (follow) {
       if (first) view.zoom = align ? 18 : 16;
       moveToCurrent();
@@ -582,6 +681,7 @@
   }
 
   function recordingMessage() {
+    if (plotting) return plotMessage();
     const screen = native ? "画面を消しても続きます。" : "画面を消すと止まるので、つけたままにしてください。";
     return `記録中。${screen}${align ? "測点など分かる場所で「今ここ」を押すと、ルートを直します。" : ""}`;
   }
@@ -715,6 +815,8 @@
   function updateEntry() {
     const status = document.querySelector("#gps-entry-status");
     if (status) status.textContent = recording ? "ルート記録中" : "地図と平面図に歩いたルートを重ねる";
+    const plotStatus = document.querySelector("#gps-plot-status");
+    if (plotStatus) plotStatus.textContent = recording ? "ルート記録中" : "落石を置くだけで、今いる場所が図面に出る";
   }
 
   // ---- ルートの一覧 ----
@@ -879,6 +981,16 @@
       changes.push({ pin, record, previous, point: mapPointForCurrentPage({ x, y }, previous) });
     }
     if (!changes.length) return { result: "none", count: 0 };
+    if (!commitPoints(changes)) return { result: "failed", count: 0 };
+    const placed = new Map(changes.map(({ pin, point }) => [pin.no, { x: point.x, y: point.y, page: point.page }]));
+    savePins(pins.map((pin) => (placed.has(pin.no) ? { ...pin, placed: placed.get(pin.no) } : pin)));
+    readRocks();
+    window.render();
+    return { result: "placed", count: changes.length };
+  }
+
+  // 図面の落石位置を保存する。記帳にない番号は記帳に足す。開いている落石は変えない。保存できなければ元に戻す
+  function commitPoints(changes) {
     const before = records.slice();
     const active = records[activeRecordIndex];
     for (const change of changes) {
@@ -895,13 +1007,9 @@
       records.splice(0, records.length, ...before);
       activeRecordIndex = Math.max(0, records.indexOf(active));
       showStorageFullWarning();
-      return { result: "failed", count: 0 };
+      return false;
     }
-    const placed = new Map(changes.map(({ pin, point }) => [pin.no, { x: point.x, y: point.y, page: point.page }]));
-    savePins(pins.map((pin) => (placed.has(pin.no) ? { ...pin, placed: placed.get(pin.no) } : pin)));
-    readRocks();
-    window.render();
-    return { result: "placed", count: changes.length };
+    return true;
   }
 
   function noticePlaced({ count }, before = "") {
@@ -990,7 +1098,7 @@
 
   // 地図の上の印を押したら、その番号の置き直し・削除を出す
   function tapPin(at) {
-    if (aligning || sample || !layersShown.pins) return;
+    if (aligning || plotting || sample || !layersShown.pins) return;
     const center = project(view.lat, view.lon, view.zoom);
     const gap = (pin) => {
       const spot = project(pin.lat, pin.lon, view.zoom);
@@ -998,6 +1106,161 @@
     };
     const [near] = pins.map((pin) => ({ no: pin.no, gap: gap(pin) })).sort((a, b) => a.gap - b.gap);
     if (near?.gap <= 24) openPin(near.no);
+  }
+
+  // ---- GPSプロット(試作) ----
+  const recordOf = (no) => records.find((record) => record.no === no);
+
+  function startPlot() {
+    if (!plan) {
+      window.alert("平面図を読み込めませんでした。");
+      close();
+      return;
+    }
+    wholePlanView();
+    const here = currentRecord();
+    setPlotNo(here && !here.mapPoint ? here.no : nextPlotNo(here?.no || 0));
+    centerPlot(true);
+    setMessage(plotMessage());
+    render();
+  }
+
+  // 次に置く番号。まだ置いていない落石を順に出し、なければ新しい番号
+  function nextPlotNo(after) {
+    const waiting = records.filter((record) => !record.mapPoint).map((record) => record.no).sort((a, b) => a - b);
+    return waiting.find((no) => no > after) || waiting[0] || Math.max(0, ...records.map((record) => record.no)) + 1;
+  }
+
+  function setPlotNo(no) {
+    plotNo = Math.max(1, Math.min(9999, no));
+    ui.plotNo.value = plotNo;
+    render();
+  }
+
+  // 図面と合っていれば、照準(画面の中央)を今いる場所へ動かす。立っている間のふらつきでは動かさない
+  function centerPlot(zoom = false) {
+    if (!plan || !align || !current || pointers.size) return;
+    const at = latLonToPlan(current);
+    if (at.x < 0 || at.x > plan.width || at.y < 0 || at.y > plan.height) return;
+    if (!zoom && Math.hypot(at.x - planView.x, at.y - planView.y) * align.metersPerPixel < 3) return;
+    planView = { ...at, scale: zoom ? Math.max(planView.scale, (ui.canvas.clientWidth * align.metersPerPixel) / 80) : planView.scale };
+    requestDraw();
+  }
+
+  function plotMessage() {
+    if (align) {
+      const at = current && latLonToPlan(current);
+      if (at && (at.x < 0 || at.x > plan.width || at.y < 0 || at.y > plan.height)) return "今いる場所は図面の範囲の外です。図面を動かして、手で配置できます。";
+      return follow ? "照準は今いる場所です。ずれていれば図面を動かしてから「配置」を押してください。" : "図面を動かしています。「現在地」を押すと、今いる場所に戻ります。";
+    }
+    if (!plotFit.count) return "落石のそばに立ち、図面を動かして照準をその場所に合わせ、「配置」を押してください。";
+    if (plotFit.count === 1) return `次も落石のそばに立って配置してください。${minAlignMeters}m以上離れた2つを置くと、図面とGPSが自動で合います。`;
+    return "まだ図面とGPSが合いません。離れた落石のそばに立って、もう1つ配置してください。";
+  }
+
+  async function placeOnPlot() {
+    const no = plotNo;
+    if (plotBusy || !plan || no < 1 || no > 9999) return;
+    const x = planView.x / plan.width;
+    const y = planView.y / plan.height;
+    if (x < 0 || x > 1 || y < 0 || y > 1) {
+      window.alert("照準が図面の外にあります。");
+      return;
+    }
+    const record = recordOf(no);
+    const previous = record?.mapPoint || null;
+    if (previous && !window.confirm(`No.${no}は配置済みです。照準の場所へ移しますか？`)) return;
+    const siteId = activeSiteId;
+    const change = { pin: { no }, record, previous, point: mapPointForCurrentPage({ x, y }, previous) };
+    if (!commitPoints([change])) return;
+    plotUndo = { no, previous, created: !record, spots: plotSpots() };
+    readRocks();
+    window.render();
+    plotBusy = true;
+    setMessage("配置しました。GPSの位置を調べています…");
+    render();
+    const spot = await freshPosition();
+    plotBusy = false;
+    if (!isOpen || !plotting || siteId !== activeSiteId) return;
+    const hadAlign = Boolean(align);
+    const usable = Boolean(spot) && spot.accuracy <= maxAccuracy;
+    if (usable) {
+      const spots = plotSpots();
+      const old = spots.find((item) => item.no === no);
+      // 離れた所から位置だけ直したときは、そばで置いたときのGPSを残す
+      if (!old || !align || gapToPoint(spot, change.point) <= gapToPoint(old, change.point)) savePlotSpots([...spots.filter((item) => item.no !== no), { no, lat: spot.lat, lon: spot.lon, accuracy: spot.accuracy, time: Date.now() }]);
+    }
+    align = storedAlign();
+    follow = true;
+    centerPlot(!hadAlign);
+    setPlotNo(nextPlotNo(no));
+    notice(`No.${no}を配置しました。${!usable ? "GPSを受信できていないので、自動で合わせるのには使いません。" : align && !hadAlign ? "図面とGPSが自動で合いました。これからは照準が今いる場所に動きます。" : align ? "" : plotMessage()}`);
+    render();
+    if (plotRecordOnPlace && !recording) {
+      plotRecordOnPlace = false;
+      startRecording();
+    }
+  }
+
+  function gapToPoint(spot, point) {
+    const at = latLonToPlan(spot);
+    return Math.hypot(at.x - point.x * plan.width, at.y - point.y * plan.height);
+  }
+
+  function undoPlot() {
+    if (!plotUndo || plotBusy) return;
+    const { no, previous, created, spots } = plotUndo;
+    const record = recordOf(no);
+    if (!record) return;
+    const before = records.slice();
+    const active = records[activeRecordIndex];
+    const point = record.mapPoint;
+    record.mapPoint = previous;
+    if (created && !record.photos.length && !Object.values(record.values).some(Boolean)) records.splice(records.indexOf(record), 1);
+    activeRecordIndex = Math.max(0, records.indexOf(active));
+    if (!saveRecords()) {
+      record.mapPoint = point;
+      records.splice(0, records.length, ...before);
+      activeRecordIndex = Math.max(0, records.indexOf(active));
+      showStorageFullWarning();
+      return;
+    }
+    savePlotSpots(spots);
+    plotUndo = null;
+    readRocks();
+    align = storedAlign();
+    window.render();
+    setPlotNo(no);
+    notice(`No.${no}の配置を取り消しました。`);
+    render();
+  }
+
+  function drawPlot(context) {
+    const center = targetCenter();
+    const at = (point) => ({ x: center.x + (point.x - planView.x) * planView.scale, y: center.y + (point.y - planView.y) * planView.scale });
+    const origin = at({ x: 0, y: 0 });
+    context.drawImage(plan.image, origin.x, origin.y, plan.width * planView.scale, plan.height * planView.scale);
+    if (align) drawTrack(context, (point) => at(latLonToPlan(point)));
+    plan.rocks.forEach((rock) => drawRock(context, at(rock), rock.no, ...(rock.no === plotNo ? ["#fff", "#0d6b55"] : [])));
+    if (align && current) drawMe(context, at(latLonToPlan(current)), (current.accuracy / align.metersPerPixel) * planView.scale);
+    drawCross(context, center);
+  }
+
+  function renderPlot() {
+    for (const name of ["styles", "credit", "toPlan", "layersButton", "layers", "routesButton", "mainActions", "pinPanel", "alignActions", "northChoices", "bar"]) ui[name].hidden = true;
+    ui.title.textContent = "GPSプロット（試作）";
+    ui.subtitle.textContent = align
+      ? plotFit.used.length ? `落石${plotFit.used.length}つで自動で合わせています（ずれ 約${Math.max(1, Math.round(plotFit.gap))}m）` : "前の位置合わせを使っています"
+      : `図面とGPSは、まだ合っていません（配置 ${plotFit.count}）`;
+    ui.stats.hidden = false;
+    ui.locate.hidden = !align;
+    ui.locate.classList.toggle("selected", follow);
+    const record = recordOf(plotNo);
+    ui.plotPlace.textContent = plotBusy ? "GPSを調べています" : `No.${plotNo || "－"}${record ? (record.mapPoint ? "をここへ移す" : "をここに配置") : "（新規）をここに配置"}`;
+    ui.plotPlace.disabled = plotBusy || !plan || plotNo < 1 || plotNo > 9999;
+    ui.plotUndo.disabled = !plotUndo || plotBusy;
+    ui.plotRecord.textContent = recording ? "ルートの記録を止める" : "ルートを記録";
+    ui.plotRecord.disabled = starting;
   }
 
   // ---- 位置合わせ ----
@@ -1033,7 +1296,7 @@
     if (watchId === null) startWatch();
     layersOpen = false;
     pinOpen = false;
-    aligning = { mode: "here", points: readAlignStore()[plan.key]?.points || [], north: readAlignStore()[plan.key]?.north };
+    aligning = { mode: "here", points: readAlignStore()[plan.key]?.points || plotFit.used, north: readAlignStore()[plan.key]?.north };
     wholePlanView();
     const at = current && latLonToPlan(current);
     // 今いるはずの場所を、幅80mほどの大きさで開く
@@ -1264,7 +1527,7 @@
   }
 
   function zoomBy(delta, anchor = null) {
-    if (aligning) {
+    if (aligning || plotting) {
       if (!measure) setPlanZoom(planView.scale * 2 ** delta, anchor || targetCenter());
       return;
     }
@@ -1297,8 +1560,8 @@
     const next = { x: event.offsetX, y: event.offsetY };
     pointers.set(event.pointerId, next);
     if (press && Math.hypot(next.x - press.x, next.y - press.y) > 8) press = null;
-    if (aligning) {
-      if (measure) return;
+    if (aligning || plotting) {
+      if (measure || !plan) return;
       if (pointers.size >= 2) {
         const [a, b] = [...pointers.values()];
         const gap = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
@@ -1308,6 +1571,7 @@
       }
       planView.x -= (next.x - before.x) / planView.scale;
       planView.y -= (next.y - before.y) / planView.scale;
+      if (plotting && !press) follow = false;
       requestDraw();
       return;
     }
@@ -1385,10 +1649,14 @@
     }
     const context = canvas.getContext("2d");
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
-    context.fillStyle = aligning || style === "none" ? "#fff" : "#e4ebe6";
+    context.fillStyle = aligning || plotting || style === "none" ? "#fff" : "#e4ebe6";
     context.fillRect(0, 0, width, height);
     if (aligning) {
       drawAlign(context);
+      return;
+    }
+    if (plotting) {
+      if (plan) drawPlot(context);
       return;
     }
     for (const [layer, alpha, blend] of styles.find((item) => item.id === style).draw) {
@@ -1420,7 +1688,23 @@
     context.lineJoin = "round";
     const north = align && layersShown.plan && !sample ? readAlignStore()[plan.key]?.north : null;
     drawNorth(context, north, (point) => screen(planToLatLon(point.x * plan.width, point.y * plan.height)));
-    if (layersShown.route) for (const [color, lineWidth] of [["#fff", 9], ["#d6249f", 5]]) {
+    if (layersShown.route) drawTrack(context, screen);
+    if (align && layersShown.rocks) plan.rocks.forEach((rock) => drawRock(context, screen(planToLatLon(rock.x, rock.y)), rock.no));
+    if (layersShown.route && track.length) drawMark(context, screen(track[0]), "出発", "#0d6b55");
+    if (layersShown.route && track.length > 1 && !recording) drawMark(context, screen(track[track.length - 1]), "最後", "#a94e17");
+    if (current && !sample && layersShown.me) {
+      const at = screen(current);
+      const metersPerPixel = (156543.03392 * Math.cos((current.lat * Math.PI) / 180)) / 2 ** view.zoom;
+      drawMe(context, at, current.accuracy / metersPerPixel);
+    }
+    // 落とした直後に現在地の印で番号が隠れないよう、最後に描く
+    if (layersShown.pins && !sample) pins.forEach((pin) => drawRock(context, screen(pin), pin.no, "#fff", "#c2410c"));
+  }
+
+  function drawTrack(context, screen) {
+    context.lineCap = "round";
+    context.lineJoin = "round";
+    for (const [color, lineWidth] of [["#fff", 9], ["#d6249f", 5]]) {
       context.strokeStyle = color;
       context.lineWidth = lineWidth;
       for (let i = 1; i < track.length; i += 1) {
@@ -1434,26 +1718,20 @@
       }
     }
     context.setLineDash([]);
-    if (align && layersShown.rocks) plan.rocks.forEach((rock) => drawRock(context, screen(planToLatLon(rock.x, rock.y)), rock.no));
-    if (layersShown.route && track.length) drawMark(context, screen(track[0]), "出発", "#0d6b55");
-    if (layersShown.route && track.length > 1 && !recording) drawMark(context, screen(track[track.length - 1]), "最後", "#a94e17");
-    if (current && !sample && layersShown.me) {
-      const at = screen(current);
-      const metersPerPixel = (156543.03392 * Math.cos((current.lat * Math.PI) / 180)) / 2 ** view.zoom;
-      context.fillStyle = "rgba(32, 110, 220, 0.18)";
-      context.beginPath();
-      context.arc(at.x, at.y, Math.max(12, current.accuracy / metersPerPixel), 0, Math.PI * 2);
-      context.fill();
-      context.fillStyle = "#1f6edc";
-      context.strokeStyle = "#fff";
-      context.lineWidth = 3;
-      context.beginPath();
-      context.arc(at.x, at.y, 8, 0, Math.PI * 2);
-      context.fill();
-      context.stroke();
-    }
-    // 落とした直後に現在地の印で番号が隠れないよう、最後に描く
-    if (layersShown.pins && !sample) pins.forEach((pin) => drawRock(context, screen(pin), pin.no, "#fff", "#c2410c"));
+  }
+
+  function drawMe(context, at, radius) {
+    context.fillStyle = "rgba(32, 110, 220, 0.18)";
+    context.beginPath();
+    context.arc(at.x, at.y, Math.max(12, radius), 0, Math.PI * 2);
+    context.fill();
+    context.fillStyle = "#1f6edc";
+    context.strokeStyle = "#fff";
+    context.lineWidth = 3;
+    context.beginPath();
+    context.arc(at.x, at.y, 8, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
   }
 
   function drawAlign(context) {
@@ -1473,7 +1751,10 @@
     }
     else if (aligning.south) drawMark(context, at(aligning.south), "南側", "#1f6edc");
     if (aligning.mode === "two" && aligning.points.length === 2) return;
-    const cross = measure ? at(measure) : center;
+    drawCross(context, measure ? at(measure) : center);
+  }
+
+  function drawCross(context, cross) {
     for (const [color, lineWidth] of [["#fff", 5], ["#d32f2f", 2]]) {
       context.strokeStyle = color;
       context.lineWidth = lineWidth;
@@ -1621,6 +1902,8 @@
     ui.pinDrop.textContent = pinBusy ? "調べています" : pinOf(pinNo()) ? "ここに移す" : "ここに落とす";
     ui.pinDrop.disabled = pinBusy || pinNo() < 1 || pinNo() > 9999;
     ui.pinRemove.hidden = !pinOf(pinNo());
+    ui.plotPanel.hidden = !plotting;
+    if (plotting) renderPlot();
     ui.alignActions.hidden = !aligning;
     ui.alignStart.hidden = recording || starting || !plan;
     ui.alignStart.textContent = align && !sample ? "位置合わせをやり直す" : "平面図を重ねる";
@@ -1639,5 +1922,6 @@
   });
   // 記録中にアプリの画面だけ閉じられていたら、開き直したときに続きを表示する
   recoverNative().then(() => { if (recording) open(); }).catch((error) => console.warn("route recovery failed", error));
-  document.querySelector("#open-gps-trial")?.addEventListener("click", open);
+  document.querySelector("#open-gps-trial")?.addEventListener("click", () => open());
+  document.querySelector("#open-gps-plot")?.addEventListener("click", () => open(true));
 })();
