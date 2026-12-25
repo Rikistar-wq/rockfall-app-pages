@@ -3315,12 +3315,6 @@ body.keypad-hidden .bottom-keypad {
   opacity: 0.5;
 }
 
-.gps-trial .gps-trial-actions [data-gps="pinDrop"] {
-  border-color: #c2410c;
-  background: #c2410c;
-  color: #fff;
-}
-
 .gps-trial .gps-trial-choices button {
   min-height: 46px;
 }

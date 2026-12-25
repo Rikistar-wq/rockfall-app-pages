@@ -68,16 +68,12 @@
   let noticeUntil = 0;
   // 歩いた場所に落とした落石番号 [{ no, lat, lon, accuracy, time, placed }]。placed は図面に入れた位置
   let pins = [];
-  let pinOpen = false;
-  let pinBusy = false;
-  let lastPinNo = 0;
   let press = null;
   // GPSプロット(試作)。今のプロット画面とは別の入口から開き、落石を置くだけで図面とGPSを自動で合わせる
   let plotting = false;
   let plotNo = 0;
   let plotBusy = false;
   let plotUndo = null;
-  let plotRecordOnPlace = false;
   let plotFit = { count: 0, used: [], gap: 0 };
 
   const project = (lat, lon, zoom) => {
@@ -234,18 +230,6 @@
     } catch {
       return {};
     }
-  }
-
-  // 保存できなければ画面の印も変えない
-  function savePins(next) {
-    try {
-      localStorage.setItem(pinKey, JSON.stringify({ ...readPinStore(), [activeSiteId]: next }));
-    } catch {
-      window.alert("端末の空きがなく、番号を保存できませんでした。");
-      return false;
-    }
-    pins = next;
-    return true;
   }
 
   // 図面の10m基準線から、図面1画素が何mかを求める。基準線がなければ 0
@@ -426,22 +410,18 @@
         <label><input type="checkbox" data-layer="route">歩いたルート</label>
         <label><input type="checkbox" data-layer="me">現在地</label>
         <label><input type="checkbox" data-layer="rocks">図面の落石番号</label>
-        <label><input type="checkbox" data-layer="pins">落とした番号</label>
+        <label><input type="checkbox" data-layer="pins">以前に落とした番号</label>
       </div>
       <div class="gps-trial-foot" data-gps="foot">
         <a data-gps="credit" href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地理院タイルにルートを追記</a>
         <p data-gps="message" role="status"></p>
         <div class="gps-trial-bar" data-gps="bar"><i></i></div>
         <dl data-gps="stats"><div><dt>距離</dt><dd data-gps="distance"></dd></div><div><dt>時間</dt><dd data-gps="time"></dd></div><div><dt>GPSの誤差</dt><dd data-gps="accuracy"></dd></div></dl>
-        <div class="gps-trial-actions" data-gps="mainActions"><button data-gps="record" type="button"></button><button data-gps="here" type="button">今ここ</button><button data-gps="pinStart" type="button">番号を落とす</button><button data-gps="alignStart" type="button"></button><button data-gps="sample" type="button">見本を見る</button></div>
-        <div class="gps-trial-pin" data-gps="pinPanel">
-          <div><button data-gps="pinMinus" type="button" aria-label="番号を1つ戻す">－</button><label>No.<input data-gps="pinNo" type="number" inputmode="numeric" min="1" max="9999"></label><button data-gps="pinPlus" type="button" aria-label="番号を1つ進める">＋</button></div>
-          <div class="gps-trial-actions"><button data-gps="pinCancel" type="button">閉じる</button><button data-gps="pinRemove" type="button">この番号を消す</button><button data-gps="pinDrop" type="button"></button></div>
-        </div>
+        <div class="gps-trial-actions" data-gps="mainActions"><button data-gps="record" type="button"></button><button data-gps="here" type="button">今ここ</button><button data-gps="toPlot" type="button">プロットへ</button><button data-gps="alignStart" type="button"></button><button data-gps="sample" type="button">見本を見る</button></div>
         <div class="gps-trial-pin" data-gps="plotPanel">
           <div><button data-gps="plotMinus" type="button" aria-label="番号を1つ戻す">－</button><label>No.<input data-gps="plotNo" type="number" inputmode="numeric" min="1" max="9999"></label><button data-gps="plotPlus" type="button" aria-label="番号を1つ進める">＋</button></div>
           <div class="gps-trial-actions gps-trial-place"><button data-gps="plotPlace" type="button"></button></div>
-          <div class="gps-trial-actions"><button data-gps="plotUndo" type="button">取り消す</button><button data-gps="plotRecord" type="button"></button></div>
+          <div class="gps-trial-actions"><button data-gps="plotUndo" type="button">取り消す</button><button data-gps="toView" type="button">図面確認へ</button></div>
         </div>
         <div class="gps-trial-actions gps-trial-choices" data-gps="northChoices"><button data-gps="northUp" type="button">図面の上が北</button><button data-gps="northUnknown" type="button">北が分からない</button></div>
         <div class="gps-trial-actions" data-gps="alignActions"><button data-gps="alignBack" type="button"></button><button data-gps="alignMain" type="button"></button></div>
@@ -470,23 +450,13 @@
     });
     ui.alignStart.addEventListener("click", startAlign);
     ui.here.addEventListener("click", startHere);
-    ui.pinStart.addEventListener("click", () => openPin());
-    ui.pinCancel.addEventListener("click", closePin);
-    ui.pinMinus.addEventListener("click", () => setPinNo(pinNo() - 1));
-    ui.pinPlus.addEventListener("click", () => setPinNo(pinNo() + 1));
-    ui.pinNo.addEventListener("input", render);
-    ui.pinDrop.addEventListener("click", dropPin);
-    ui.pinRemove.addEventListener("click", removePin);
     ui.plotMinus.addEventListener("click", () => setPlotNo(plotNo - 1));
     ui.plotPlus.addEventListener("click", () => setPlotNo(plotNo + 1));
     ui.plotNo.addEventListener("input", () => { plotNo = Math.floor(Number(ui.plotNo.value)) || 0; render(); });
     ui.plotPlace.addEventListener("click", placeOnPlot);
     ui.plotUndo.addEventListener("click", undoPlot);
-    ui.plotRecord.addEventListener("click", () => {
-      plotRecordOnPlace = false;
-      if (recording) stopRecording();
-      else startRecording();
-    });
+    ui.toPlot.addEventListener("click", () => switchTo(true));
+    ui.toView.addEventListener("click", () => switchTo(false));
     ui.northUp.addEventListener("click", () => setNorth({ dx: 0, dy: -1 }));
     ui.northUnknown.addEventListener("click", () => beginAlign("two"));
     ui.alignBack.addEventListener("click", alignBack);
@@ -546,7 +516,6 @@
     isOpen = true;
     plotting = plot;
     plotUndo = null;
-    plotRecordOnPlace = true;
     current = null;
     follow = true;
     layersOpen = false;
@@ -554,8 +523,6 @@
     aligning = null;
     noticeUntil = 0;
     pins = readPinStore()[activeSiteId] || [];
-    pinOpen = false;
-    lastPinNo = 0;
     if (!recording && !starting) {
       sample = false;
       resetRoute();
@@ -580,8 +547,13 @@
       return;
     }
     if (align && !current) showWholePlan();
-    noticePlaced(placePins(pins));
     render();
+  }
+
+  // 図面確認(見るだけ)とプロット(置くだけ)を行き来する。記録中のルートはそのまま続く
+  function switchTo(plot) {
+    close();
+    open(plot);
   }
 
   // 記録中に閉じても記録は続ける(記帳や写真に戻れるように)。止めるのは「記録を止める」だけ
@@ -631,7 +603,7 @@
       return;
     }
     // 一時的な途切れや、止まっていて知らせが来ないだけのときは出さない
-    if (aligning || pinOpen || (current && Date.now() - current.time < 30000)) return;
+    if (aligning || (current && Date.now() - current.time < 30000)) return;
     setMessage("GPSを受信できません。空の開けた場所で少し待ってください。");
   }
 
@@ -659,12 +631,12 @@
       if (first) view.zoom = align ? 18 : 16;
       moveToCurrent();
     }
-    if (pinOpen || (point.accuracy <= maxAccuracy && Date.now() < noticeUntil)) {
+    if (point.accuracy <= maxAccuracy && Date.now() < noticeUntil) {
       render();
       return;
     }
     if (point.accuracy > maxAccuracy) setMessage(`誤差が大きいため、ルートに入れていません（約${Math.round(point.accuracy)}m）。`);
-    else setMessage(recording ? recordingMessage() : "「記録を始める」を押すと、歩いたルートを線で出します。");
+    else setMessage(recording ? recordingMessage() : plan && !align ? "平面図はまだ重なっていません。プロットで離れた落石を2つ置くと、自動で重なります。" : "「記録を始める」を押すと、歩いたルートを線で出します。");
     render();
   }
 
@@ -814,9 +786,7 @@
 
   function updateEntry() {
     const status = document.querySelector("#gps-entry-status");
-    if (status) status.textContent = recording ? "ルート記録中" : "地図と平面図に歩いたルートを重ねる";
-    const plotStatus = document.querySelector("#gps-plot-status");
-    if (plotStatus) plotStatus.textContent = recording ? "ルート記録中" : "落石を置くだけで、今いる場所が図面に出る";
+    if (status) status.textContent = recording ? "ルート記録中" : "見るだけ：現在地とルートを図面で確認";
   }
 
   // ---- ルートの一覧 ----
@@ -936,67 +906,14 @@
     view = { ...planToLatLon(plan.width / 2, plan.height / 2), zoom: Math.max(4, Math.min(maxZoom, zoom)) };
   }
 
-  // ---- 落石番号を落とす ----
-  const pinNo = () => Math.floor(Number(ui.pinNo.value)) || 0;
-  const pinOf = (no) => pins.find((pin) => pin.no === no);
-
-  function setPinNo(no) {
-    ui.pinNo.value = Math.max(1, Math.min(9999, no));
-    showPinMessage();
-    render();
-  }
-
-  function showPinMessage() {
-    const main = pinOf(pinNo()) ? `No.${pinNo()}は落としてあります。落とし直すと、今いる場所に移ります。` : "落石のそばに立って押すと、今いる場所に番号を落とします。";
-    const known = records.some((record) => record.no === pinNo());
-    const link = !align ? (plan ? "平面図を重ねると、図面にも入ります。" : "") : known ? "図面（プロット画面）にも入ります。" : "図面に入れ、記帳にもこの番号を追加します。";
-    setMessage(main + link);
-  }
-
-  const samePlace = (point, placed) => Boolean(point && placed) && point.x === placed.x && point.y === placed.y && Number(point.page || 1) === placed.page;
-
-  // 落とした番号を、図面の落石位置に入れる。
-  // 図面で手で配置・修正・取り消しした落石は変えない。番号を落としたとき(dropped)だけ、確かめてから置きかえる。
-  // 位置合わせを直したときは、こちらで入れたままの位置だけを引き直す。
-  function placePins(targets, dropped = false) {
-    if (!align || !plan || sample) return { result: "none", count: 0 };
-    const changes = [];
-    for (const pin of targets) {
-      const at = latLonToPlan(pin);
-      const x = at.x / plan.width;
-      const y = at.y / plan.height;
-      if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) {
-        if (dropped) return { result: "outside", count: 0 };
-        continue;
-      }
-      const record = records.find((item) => item.no === pin.no);
-      const previous = record?.mapPoint || null;
-      const linked = samePlace(previous, pin.placed);
-      if (dropped) {
-        if (previous && !linked && !window.confirm(`No.${pin.no}は図面に配置済みです。今の場所（GPSの誤差 約${Math.round(pin.accuracy)}m）に置きかえますか？`)) return { result: "kept", count: 0 };
-      } else {
-        if (!record || (previous ? !linked || !mapPointMatchesCurrentPage(previous) : pin.placed)) continue;
-        if (previous && Math.hypot((previous.x - x) * plan.width, (previous.y - y) * plan.height) < 0.01) continue;
-      }
-      changes.push({ pin, record, previous, point: mapPointForCurrentPage({ x, y }, previous) });
-    }
-    if (!changes.length) return { result: "none", count: 0 };
-    if (!commitPoints(changes)) return { result: "failed", count: 0 };
-    const placed = new Map(changes.map(({ pin, point }) => [pin.no, { x: point.x, y: point.y, page: point.page }]));
-    savePins(pins.map((pin) => (placed.has(pin.no) ? { ...pin, placed: placed.get(pin.no) } : pin)));
-    readRocks();
-    window.render();
-    return { result: "placed", count: changes.length };
-  }
-
   // 図面の落石位置を保存する。記帳にない番号は記帳に足す。開いている落石は変えない。保存できなければ元に戻す
   function commitPoints(changes) {
     const before = records.slice();
     const active = records[activeRecordIndex];
     for (const change of changes) {
       if (!change.record) {
-        change.record = createRecord(change.pin.no);
-        const index = records.findIndex((item) => item.no > change.pin.no);
+        change.record = createRecord(change.no);
+        const index = records.findIndex((item) => item.no > change.no);
         records.splice(index < 0 ? records.length : index, 0, change.record);
       }
       change.record.mapPoint = change.point;
@@ -1012,27 +929,6 @@
     return true;
   }
 
-  function noticePlaced({ count }, before = "") {
-    if (count) notice(`${before}落とした番号${count}件を図面に反映しました。`);
-  }
-
-  // 番号の初めの値は、記帳で開いている落石。続けて落とすときは次の番号
-  function openPin(no = 0) {
-    if (sample) clearSample();
-    if (watchId === null) startWatch();
-    let next = no || (lastPinNo ? lastPinNo + 1 : currentRecord()?.no || 1);
-    if (!no) while (pinOf(next)) next += 1;
-    pinOpen = true;
-    layersOpen = false;
-    setPinNo(next);
-  }
-
-  function closePin() {
-    pinOpen = false;
-    setMessage(recording ? recordingMessage() : "「記録を始める」を押すと、歩いたルートを線で出します。");
-    render();
-  }
-
   // 止まっていると位置の知らせが来ない端末があるので、古ければ取り直す
   function freshPosition() {
     if (current && Date.now() - current.time < 5000) return Promise.resolve(current);
@@ -1043,69 +939,6 @@
         resolve({ lat: position.coords.latitude, lon: position.coords.longitude, accuracy: position.coords.accuracy });
       }, () => resolve(null), { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
     });
-  }
-
-  async function dropPin() {
-    const no = pinNo();
-    if (pinBusy || no < 1 || no > 9999) return;
-    const siteId = activeSiteId;
-    pinBusy = true;
-    setMessage("今の場所を調べています…");
-    render();
-    const spot = await freshPosition();
-    pinBusy = false;
-    if (!isOpen || siteId !== activeSiteId) return;
-    if (!spot || spot.accuracy > maxAccuracy) {
-      setMessage(spot ? `GPSの誤差が大きい（約${Math.round(spot.accuracy)}m）ため、落とせませんでした。空の開けた場所で少し待ってください。` : "GPSを受信できず、落とせませんでした。空の開けた場所で少し待ってください。");
-      render();
-      return;
-    }
-    const pin = { no, lat: spot.lat, lon: spot.lon, accuracy: spot.accuracy, time: Date.now(), placed: pinOf(no)?.placed };
-    if (savePins([...pins.filter((item) => item.no !== no), pin])) {
-      lastPinNo = no;
-      pinOpen = false;
-      const { result } = placePins([pin], true);
-      const link = { placed: "図面にも入れました。", outside: "図面の範囲の外なので、図面には入れていません。", kept: "図面の位置は前のままです。", failed: "図面には保存できませんでした。" }[result] || (plan ? "平面図を重ねると、図面にも入ります。" : "");
-      notice(`No.${no}を今の場所に落としました（GPSの誤差 約${Math.round(spot.accuracy)}m）。${link}`);
-    }
-    render();
-  }
-
-  function removePin() {
-    const no = pinNo();
-    const pin = pinOf(no);
-    if (!pin) return;
-    const record = records.find((item) => item.no === no);
-    const linked = samePlace(record?.mapPoint, pin.placed);
-    if (!window.confirm(`落としたNo.${no}の印を消しますか？ ${linked ? "図面の位置も消えます。記帳と写真は消えません。" : "記帳と図面の落石は消えません。"}`)) return;
-    if (linked) {
-      const previous = record.mapPoint;
-      record.mapPoint = null;
-      if (!saveRecords()) {
-        record.mapPoint = previous;
-        showStorageFullWarning();
-        return;
-      }
-      if (plan) readRocks();
-      window.render();
-    }
-    if (savePins(pins.filter((pin) => pin.no !== no))) {
-      pinOpen = false;
-      notice(`No.${no}の印を消しました。`);
-    }
-    render();
-  }
-
-  // 地図の上の印を押したら、その番号の置き直し・削除を出す
-  function tapPin(at) {
-    if (aligning || plotting || sample || !layersShown.pins) return;
-    const center = project(view.lat, view.lon, view.zoom);
-    const gap = (pin) => {
-      const spot = project(pin.lat, pin.lon, view.zoom);
-      return Math.hypot(spot.x - center.x + ui.canvas.clientWidth / 2 - at.x, spot.y - center.y + ui.canvas.clientHeight / 2 - at.y);
-    };
-    const [near] = pins.map((pin) => ({ no: pin.no, gap: gap(pin) })).sort((a, b) => a.gap - b.gap);
-    if (near?.gap <= 24) openPin(near.no);
   }
 
   // ---- GPSプロット(試作) ----
@@ -1171,7 +1004,7 @@
     const previous = record?.mapPoint || null;
     if (previous && !window.confirm(`No.${no}は配置済みです。照準の場所へ移しますか？`)) return;
     const siteId = activeSiteId;
-    const change = { pin: { no }, record, previous, point: mapPointForCurrentPage({ x, y }, previous) };
+    const change = { no, record, previous, point: mapPointForCurrentPage({ x, y }, previous) };
     if (!commitPoints([change])) return;
     plotUndo = { no, previous, created: !record, spots: plotSpots() };
     readRocks();
@@ -1196,10 +1029,6 @@
     setPlotNo(nextPlotNo(no));
     notice(`No.${no}を配置しました。${!usable ? "GPSを受信できていないので、自動で合わせるのには使いません。" : align && !hadAlign ? "図面とGPSが自動で合いました。これからは照準が今いる場所に動きます。" : align ? "" : plotMessage()}`);
     render();
-    if (plotRecordOnPlace && !recording) {
-      plotRecordOnPlace = false;
-      startRecording();
-    }
   }
 
   function gapToPoint(spot, point) {
@@ -1247,7 +1076,7 @@
   }
 
   function renderPlot() {
-    for (const name of ["styles", "credit", "toPlan", "layersButton", "layers", "routesButton", "mainActions", "pinPanel", "alignActions", "northChoices", "bar"]) ui[name].hidden = true;
+    for (const name of ["styles", "credit", "toPlan", "layersButton", "layers", "routesButton", "mainActions", "alignActions", "northChoices", "bar"]) ui[name].hidden = true;
     ui.title.textContent = "GPSプロット（試作）";
     ui.subtitle.textContent = align
       ? plotFit.used.length ? `落石${plotFit.used.length}つで自動で合わせています（ずれ 約${Math.max(1, Math.round(plotFit.gap))}m）` : "前の位置合わせを使っています"
@@ -1259,8 +1088,6 @@
     ui.plotPlace.textContent = plotBusy ? "GPSを調べています" : `No.${plotNo || "－"}${record ? (record.mapPoint ? "をここへ移す" : "をここに配置") : "（新規）をここに配置"}`;
     ui.plotPlace.disabled = plotBusy || !plan || plotNo < 1 || plotNo > 9999;
     ui.plotUndo.disabled = !plotUndo || plotBusy;
-    ui.plotRecord.textContent = recording ? "ルートの記録を止める" : "ルートを記録";
-    ui.plotRecord.disabled = starting;
   }
 
   // ---- 位置合わせ ----
@@ -1284,7 +1111,6 @@
 
   function beginAlign(mode, north = null) {
     const draft = mode === "two" && readAlignStore()[plan.key]?.draft;
-    pinOpen = false;
     aligning = { mode, north, points: draft ? [draft] : [] };
     wholePlanView();
     showAlignMessage();
@@ -1295,7 +1121,6 @@
     if (!align || sample) return;
     if (watchId === null) startWatch();
     layersOpen = false;
-    pinOpen = false;
     aligning = { mode: "here", points: readAlignStore()[plan.key]?.points || plotFit.used, north: readAlignStore()[plan.key]?.north };
     wholePlanView();
     const at = current && latLonToPlan(current);
@@ -1449,7 +1274,6 @@
     moveToCurrent();
     if (!recording) startRecording();
     notice(`ここから記録を始めました。測点など分かる場所に着いたら「今ここ」を押すと、向きとルートを直します。${saved ? "" : "（端末の空きがなく、位置合わせは保存できませんでした）"}`);
-    noticePlaced(placePins(pins), "ここから記録を始めました。");
     render();
   }
 
@@ -1472,8 +1296,7 @@
     aligning = null;
     follow = true;
     moveToCurrent();
-    const { count } = placePins(pins);
-    notice(`ずれは約${Math.round(gap)}mでした。向きとルート${count ? `、落とした番号${count}件の図面の位置` : ""}を直しました。${align.northConflict ? "北の向きと合わないため、押した場所から向きを決めています。" : ""}`);
+    notice(`ずれは約${Math.round(gap)}mでした。向きとルートを直しました。${align.northConflict ? "北の向きと合わないため、押した場所から向きを決めています。" : ""}`);
     render();
   }
 
@@ -1484,7 +1307,6 @@
     follow = false;
     showWholePlan();
     setMessage(saved ? "平面図を重ねました。位置合わせはこの端末に残ります。" : "平面図を重ねました。端末の空きがなく、位置合わせは保存できませんでした。");
-    noticePlaced(placePins(pins), "平面図を重ねました。");
     render();
   }
 
@@ -1591,7 +1413,6 @@
   function pointerEnd(event) {
     pointers.delete(event.pointerId);
     pinch = null;
-    if (press && event.type === "pointerup") tapPin(press);
     press = null;
     render();
   }
@@ -1697,8 +1518,8 @@
       const metersPerPixel = (156543.03392 * Math.cos((current.lat * Math.PI) / 180)) / 2 ** view.zoom;
       drawMe(context, at, current.accuracy / metersPerPixel);
     }
-    // 落とした直後に現在地の印で番号が隠れないよう、最後に描く
-    if (layersShown.pins && !sample) pins.forEach((pin) => drawRock(context, screen(pin), pin.no, "#fff", "#c2410c"));
+    // 前の版で落とした番号のうち、図面にまだ置いていないものを、置くときの目安に出す
+    if (layersShown.pins && !sample) pins.filter((pin) => !recordOf(pin.no)?.mapPoint).forEach((pin) => drawRock(context, screen(pin), pin.no, "#fff", "#c2410c"));
   }
 
   function drawTrack(context, screen) {
@@ -1858,7 +1679,7 @@
       ui.bar.firstElementChild.style.width = `${(seconds / (measure.ms / 1000)) * 100}%`;
       ui.alignMain.textContent = `測定中　${Math.floor(seconds)} / ${measure.ms / 1000}秒`;
     }
-    ui.distance.parentElement.hidden = ui.time.parentElement.hidden = Boolean(aligning);
+    ui.distance.parentElement.hidden = ui.time.parentElement.hidden = Boolean(aligning) || plotting;
     const length = trackLength();
     const ms = sample ? track[track.length - 1].time - track[0].time : elapsedMs();
     ui.distance.textContent = formatMeters(length);
@@ -1880,7 +1701,7 @@
     const mode = aligning?.mode;
     const count = mode === "two" ? aligning.points.length : 0;
     const names = { south: "北の向き", north: "北の向き", start: "開始位置", here: "今ここ" };
-    ui.title.textContent = aligning ? names[mode] || (count === 2 ? "位置合わせ　確認" : `位置合わせ　${count + 1}点目 / 2点`) : align ? "平面図 + 地図（試作）" : "GPSルート（試作）";
+    ui.title.textContent = aligning ? names[mode] || (count === 2 ? "位置合わせ　確認" : `位置合わせ　${count + 1}点目 / 2点`) : "GPS図面確認（試作）";
     ui.subtitle.textContent = aligning
       ? (activeSite?.mapPages?.length > 1 ? `${currentMapSheet()}ページの図面` : ["south", "north"].includes(mode) ? "図面1枚につき1回だけです" : "図面の場所に、実際に立って記録します")
       : navigator.onLine ? "ルートは端末に自動で保存します" : `圏外：地図は出ません${align ? "（平面図とGPSは使えます）" : ""}`;
@@ -1897,11 +1718,8 @@
     ui.stats.hidden = count === 2 || ["south", "north"].includes(mode);
     ui.northChoices.hidden = mode !== "south";
     ui.here.hidden = !align || sample;
-    ui.mainActions.hidden = Boolean(aligning) || pinOpen;
-    ui.pinPanel.hidden = Boolean(aligning) || !pinOpen;
-    ui.pinDrop.textContent = pinBusy ? "調べています" : pinOf(pinNo()) ? "ここに移す" : "ここに落とす";
-    ui.pinDrop.disabled = pinBusy || pinNo() < 1 || pinNo() > 9999;
-    ui.pinRemove.hidden = !pinOf(pinNo());
+    ui.mainActions.hidden = Boolean(aligning);
+    ui.toPlot.hidden = !plan || sample;
     ui.plotPanel.hidden = !plotting;
     if (plotting) renderPlot();
     ui.alignActions.hidden = !aligning;
